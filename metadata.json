@@ -1,0 +1,8 @@
+{
+  "name": "PaaltjesQuiz",
+  "description": "Interactieve Even tot Hier-stijl klasquiz met lichtpaaltjes op het scherm, een apart presentatievenster met rondjeskaart, live antwoordaanpassing en video-ondersteuning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
