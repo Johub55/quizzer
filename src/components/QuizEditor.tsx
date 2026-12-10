@@ -85,7 +85,7 @@ function createEmptyQuestion(index: number, type: QuestionType = 'choice'): Quiz
             targetHex: '#F47212',
             targetName: 'Oranje',
             evalMode: 'min_percent',
-            minMatchPercent: 75,
+            minMatchPercent: 65,
             topNCount: 3,
             hideTargetPreviewOnQuestion: true,
           },
@@ -228,7 +228,7 @@ export function QuizEditor({
           targetHex: '#F47212',
           targetName: 'Oranje',
           evalMode: 'min_percent',
-          minMatchPercent: 75,
+          minMatchPercent: 65,
           topNCount: 3,
           hideTargetPreviewOnQuestion: true,
         };
@@ -669,8 +669,8 @@ export function QuizEditor({
         {/* Right column: Quiz & Question programmer */}
         <section className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-6 space-y-6">
           {/* Quiz Header Fields */}
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-5">
-            <div className="flex-1 min-w-[240px] space-y-3">
+          <div className="flex flex-col gap-4 border-b border-slate-100 pb-5">
+            <div className="space-y-3">
               <div>
                 <label htmlFor="quiz-title" className="block text-xs font-semibold text-slate-600 mb-1">
                   Titel van de quiz
@@ -1629,14 +1629,44 @@ export function QuizEditor({
                     </div>
 
                     {currentQuestion.colorMix.evalMode === 'min_percent' ? (
-                      <div>
-                        <label htmlFor="mix-min-pct" className="block text-xs font-semibold text-slate-700 mb-1">
-                          Minimaal benodigde overeenkomst: {currentQuestion.colorMix.minMatchPercent}%
-                        </label>
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label htmlFor="mix-min-pct" className="text-xs font-semibold text-slate-700">
+                            Hoe precies moet de kleur lijken? ({currentQuestion.colorMix.minMatchPercent}%)
+                          </label>
+                          <div className="flex items-center gap-1">
+                            {[
+                              { label: 'Soepel (55%)', val: 55 },
+                              { label: 'Normaal (65%)', val: 65 },
+                              { label: 'Streng (80%)', val: 80 },
+                            ].map((preset) => (
+                              <button
+                                key={preset.val}
+                                type="button"
+                                onClick={() =>
+                                  updateQuestion((q) => ({
+                                    ...q,
+                                    colorMix: {
+                                      ...q.colorMix!,
+                                      minMatchPercent: preset.val,
+                                    },
+                                  }))
+                                }
+                                className={`px-2 py-0.5 rounded text-[11px] font-semibold border ${
+                                  currentQuestion.colorMix?.minMatchPercent === preset.val
+                                    ? 'bg-slate-900 border-slate-900 text-white'
+                                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                                }`}
+                              >
+                                {preset.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
                         <input
                           id="mix-min-pct"
                           type="range"
-                          min={40}
+                          min={35}
                           max={95}
                           value={currentQuestion.colorMix.minMatchPercent}
                           onChange={(e) =>

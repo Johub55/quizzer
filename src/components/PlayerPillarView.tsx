@@ -1,6 +1,29 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { CheckCircle2, Lock, Palette, RotateCcw, Ruler, Sparkles, Trophy, XCircle } from 'lucide-react';
-import { isColorLight, mixPaintColors, mixRgbColors } from '../shared/colorMix';
+import {
+  CheckCircle2,
+  Eraser,
+  Lock,
+  Palette,
+  RotateCcw,
+  Ruler,
+  SlidersHorizontal,
+  Sparkles,
+  Trophy,
+  XCircle,
+} from 'lucide-react';
+import {
+  EMPTY_PAINT_MIX,
+  EMPTY_RGB_MIX,
+  addPaintScoop,
+  addRgbScoop,
+  isColorLight,
+  mixPaintColors,
+  mixRgbColors,
+  removePaintScoop,
+  removeRgbScoop,
+  type PaintMixInput,
+  type RgbMixInput,
+} from '../shared/colorMix';
 import { PILLAR_COLOR_META, type PillarColorId, type PlayerState, type RoomSnapshot } from '../shared/types';
 import { ColorShapeIcon } from './ColorShapeIcon';
 
@@ -28,18 +51,26 @@ export function PlayerPillarView({
   const question = snapshot.quiz.questions[snapshot.currentQuestionIndex];
   const qType = question?.questionType || 'choice';
 
-  // Local state for Color Mix sliders
-  const [paintMix, setPaintMix] = useState({ red: 50, yellow: 0, blue: 50, white: 0, black: 0 });
-  const [rgbMix, setRgbMix] = useState({ r: 37, g: 99, b: 235 });
+  // Local state for Color Mix (starts blank so tapping Blue + Yellow makes Green immediately)
+  const [paintMix, setPaintMix] = useState<PaintMixInput>(EMPTY_PAINT_MIX);
+  const [rgbMix, setRgbMix] = useState<RgbMixInput>(EMPTY_RGB_MIX);
+  const [localMixHex, setLocalMixHex] = useState<string | null>(null);
+  const [showFineTune, setShowFineTune] = useState(false);
   const [estimateInput, setEstimateInput] = useState('');
   const lastMixSentRef = useRef<number>(0);
+  const lastEmittedHexRef = useRef<string | null>(null);
   const lastQuestionIdRef = useRef<string>('');
 
-  // Reset local input when moving to a new question
+  // Reset local inputs when moving to a new question
   useEffect(() => {
     if (question && question.id !== lastQuestionIdRef.current) {
       lastQuestionIdRef.current = question.id;
       setEstimateInput(player.estimateValue !== null ? String(player.estimateValue) : '');
+      setPaintMix(EMPTY_PAINT_MIX);
+      setRgbMix(EMPTY_RGB_MIX);
+      setLocalMixHex(null);
+      setShowFineTune(false);
+      lastEmittedHexRef.current = null;
     }
   }, [question, player.estimateValue]);
 
@@ -56,10 +87,22 @@ export function PlayerPillarView({
 
   const containerHeight = isPreview ? 'min-h-[540px] rounded-2xl' : 'min-h-screen';
 
-  const emitColorMix = (hex: string) => {
+  const emitColorMixImmediate = (hex: string) => {
+    setLocalMixHex(hex);
+    if (!canVote || !onColorMix) return;
+    if (hex !== lastEmittedHexRef.current) {
+      lastEmittedHexRef.current = hex;
+      lastMixSentRef.current = Date.now();
+      onColorMix(hex);
+    }
+  };
+
+  const emitColorMixThrottled = (hex: string) => {
+    setLocalMixHex(hex);
     if (!canVote || !onColorMix) return;
     const now = Date.now();
-    if (now - lastMixSentRef.current > 260) {
+    if (now - lastMixSentRef.current > 280 && hex !== lastEmittedHexRef.current) {
+      lastEmittedHexRef.current = hex;
       lastMixSentRef.current = now;
       onColorMix(hex);
     }
@@ -158,13 +201,31 @@ export function PlayerPillarView({
   if (qType === 'colormix' && !isLobby && question) {
     const system = question.colorMix?.system || 'paint';
     const currentHex =
+      localMixHex ||
       player.mixedHex ||
-      (system === 'rgb' ? mixRgbColors(rgbMix) : mixPaintColors(paintMix));
+      (system === 'rgb' ? '#0F172A' : '#F8FAFC');
     const light = isColorLight(currentHex);
     const textClass = light ? 'text-slate-950' : 'text-white';
     const panelClass = light
-      ? 'bg-white/80 border-slate-900/15 text-slate-950'
-      : 'bg-slate-950/65 border-white/20 text-white';
+      ? 'bg-white/85 border-slate-900/15 text-slate-950'
+      : 'bg-slate-950/70 border-white/20 text-white';
+
+    const paintPots = [
+      { key: 'red', label: 'Rood', bg: '#E41C38', darkText: false },
+      { key: 'yellow', label: 'Geel', bg: '#FAD410', darkText: true },
+      { key: 'blue', label: 'Blauw', bg: '#1E60EB', darkText: false },
+      { key: 'white', label: 'Wit (lichter)', bg: '#FFFFFF', darkText: true },
+      { key: 'black', label: 'Zwart (donkerder)', bg: '#1E293B', darkText: false },
+    ] as const;
+
+    const rgbPots = [
+      { key: 'r', label: 'Rood', bg: '#E11D48', darkText: false },
+      { key: 'g', label: 'Groen', bg: '#16A34A', darkText: false },
+      { key: 'b', label: 'Blauw', bg: '#2563EB', darkText: false },
+    ] as const;
+
+    const activePaintEntries = paintPots.filter((p) => paintMix[p.key] > 0);
+    const activeRgbEntries = rgbPots.filter((p) => rgbMix[p.key] > 0);
 
     return (
       <div
@@ -207,13 +268,15 @@ export function PlayerPillarView({
                 <Palette className="w-5 h-5" aria-hidden="true" />
                 <span className="font-display text-lg font-bold">
                   {question.colorMix?.targetName
-                    ? `Doel: ${question.colorMix.targetName}`
+                    ? `Meng: ${question.colorMix.targetName}`
                     : 'Meng de doelkleur'}
                 </span>
               </div>
-              <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-md bg-black/15">
-                {currentHex}
-              </span>
+              <span
+                className="w-8 h-8 rounded-lg border border-black/25 shadow-inner shrink-0"
+                style={{ backgroundColor: currentHex }}
+                aria-label={`Huidige mengkleur ${currentHex}`}
+              />
             </div>
 
             {!canVote ? (
@@ -229,95 +292,276 @@ export function PlayerPillarView({
                 )}
               </div>
             ) : system === 'paint' ? (
-              <div className="space-y-3">
-                {(
-                  [
-                    { key: 'red', label: 'Rood', accent: '#E11D48' },
-                    { key: 'yellow', label: 'Geel', accent: '#EAB308' },
-                    { key: 'blue', label: 'Blauw', accent: '#2563EB' },
-                    { key: 'white', label: 'Wit', accent: '#E2E8F0' },
-                    { key: 'black', label: 'Zwart', accent: '#1E293B' },
-                  ] as const
-                ).map((slider) => (
-                  <div key={slider.key} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs font-semibold">
-                      <span className="flex items-center gap-2">
-                        <span
-                          className="w-3 h-3 rounded-full inline-block border border-black/20"
-                          style={{ backgroundColor: slider.accent }}
-                        />
-                        {slider.label}
-                      </span>
-                      <span className="font-mono tabular-nums">{paintMix[slider.key]}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={paintMix[slider.key]}
-                      aria-label={`Meng ${slider.label}`}
-                      onChange={(e) => {
-                        const next = { ...paintMix, [slider.key]: Number(e.target.value) };
+              <div className="space-y-3.5">
+                <p className="text-xs opacity-80">
+                  Tik op de kleuren hieronder om ze samen te mengen (elke tik voegt een schepje toe).
+                </p>
+
+                {/* Primary 3 paint pots */}
+                <div className="grid grid-cols-3 gap-2">
+                  {paintPots.slice(0, 3).map((pot) => (
+                    <button
+                      key={pot.key}
+                      type="button"
+                      data-testid={`mix-tap-${pot.key}`}
+                      onClick={() => {
+                        const next = addPaintScoop(paintMix, pot.key, 25);
                         setPaintMix(next);
-                        emitColorMix(mixPaintColors(next));
+                        emitColorMixImmediate(mixPaintColors(next));
                       }}
-                      className="w-full accent-slate-900 cursor-pointer"
-                    />
+                      style={{ backgroundColor: pot.bg }}
+                      className={`min-h-[54px] px-2 py-2.5 rounded-xl border-2 border-black/15 font-bold text-sm shadow-sm active:scale-[0.97] transition-transform flex flex-col items-center justify-center ${
+                        pot.darkText ? 'text-slate-950' : 'text-white'
+                      }`}
+                    >
+                      <span>+ {pot.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* White, Black, and Reset */}
+                <div className="grid grid-cols-3 gap-2">
+                  {paintPots.slice(3).map((pot) => (
+                    <button
+                      key={pot.key}
+                      type="button"
+                      data-testid={`mix-tap-${pot.key}`}
+                      onClick={() => {
+                        const next = addPaintScoop(paintMix, pot.key, 25);
+                        setPaintMix(next);
+                        emitColorMixImmediate(mixPaintColors(next));
+                      }}
+                      style={{ backgroundColor: pot.bg }}
+                      className={`min-h-[44px] px-2 py-2 rounded-xl border border-black/20 font-semibold text-xs shadow-sm active:scale-[0.97] transition-transform ${
+                        pot.darkText ? 'text-slate-950' : 'text-white'
+                      }`}
+                    >
+                      + {pot.key === 'white' ? 'Wit' : 'Zwart'}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    data-testid="mix-reset"
+                    onClick={() => {
+                      setPaintMix(EMPTY_PAINT_MIX);
+                      emitColorMixImmediate('#F8FAFC');
+                    }}
+                    className="min-h-[44px] px-2 py-2 rounded-xl border border-current/25 text-xs font-semibold hover:bg-black/10 flex items-center justify-center gap-1"
+                  >
+                    <Eraser className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Opnieuw</span>
+                  </button>
+                </div>
+
+                {/* Active ingredients chips (tap to remove 1 scoop) */}
+                {activePaintEntries.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    {activePaintEntries.map((pot) => {
+                      const scoops = Math.max(1, Math.round(paintMix[pot.key] / 25));
+                      return (
+                        <button
+                          key={pot.key}
+                          type="button"
+                          onClick={() => {
+                            const next = removePaintScoop(paintMix, pot.key, 25);
+                            setPaintMix(next);
+                            emitColorMixImmediate(mixPaintColors(next));
+                          }}
+                          title="Tik om 1 schepje te verwijderen"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/15 text-xs font-semibold hover:bg-black/25"
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full border border-black/20"
+                            style={{ backgroundColor: pot.bg }}
+                          />
+                          <span>
+                            {pot.key === 'white'
+                              ? 'Wit'
+                              : pot.key === 'black'
+                                ? 'Zwart'
+                                : pot.label}{' '}
+                            {scoops}×
+                          </span>
+                          <span aria-hidden="true">−</span>
+                        </button>
+                      );
+                    })}
                   </div>
-                ))}
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowFineTune((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold opacity-75 hover:opacity-100"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{showFineTune ? 'Verberg schuifjes' : 'Fijn afstellen (schuifjes)'}</span>
+                </button>
+
+                {showFineTune && (
+                  <div className="space-y-2.5 pt-2 border-t border-current/15">
+                    {(
+                      [
+                        { key: 'red', label: 'Rood', accent: '#E11D48' },
+                        { key: 'yellow', label: 'Geel', accent: '#EAB308' },
+                        { key: 'blue', label: 'Blauw', accent: '#2563EB' },
+                        { key: 'white', label: 'Wit', accent: '#E2E8F0' },
+                        { key: 'black', label: 'Zwart', accent: '#1E293B' },
+                      ] as const
+                    ).map((slider) => (
+                      <div key={slider.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs font-semibold">
+                          <span className="flex items-center gap-2">
+                            <span
+                              className="w-3 h-3 rounded-full inline-block border border-black/20"
+                              style={{ backgroundColor: slider.accent }}
+                            />
+                            {slider.label}
+                          </span>
+                          <span className="font-mono tabular-nums">{paintMix[slider.key]}%</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={paintMix[slider.key]}
+                          aria-label={`Meng ${slider.label}`}
+                          onChange={(e) => {
+                            const next = { ...paintMix, [slider.key]: Number(e.target.value) };
+                            setPaintMix(next);
+                            emitColorMixThrottled(mixPaintColors(next));
+                          }}
+                          className="w-full accent-slate-900 cursor-pointer"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="space-y-3">
-                {(
-                  [
-                    { key: 'r', label: 'Rood (R)', accent: '#E11D48' },
-                    { key: 'g', label: 'Groen (G)', accent: '#16A34A' },
-                    { key: 'b', label: 'Blauw (B)', accent: '#2563EB' },
-                  ] as const
-                ).map((slider) => (
-                  <div key={slider.key} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs font-semibold">
-                      <span className="flex items-center gap-2">
-                        <span
-                          className="w-3 h-3 rounded-full inline-block"
-                          style={{ backgroundColor: slider.accent }}
-                        />
-                        {slider.label}
-                      </span>
-                      <span className="font-mono tabular-nums">{rgbMix[slider.key]}</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0}
-                      max={255}
-                      value={rgbMix[slider.key]}
-                      aria-label={`Meng ${slider.label}`}
-                      onChange={(e) => {
-                        const next = { ...rgbMix, [slider.key]: Number(e.target.value) };
+              <div className="space-y-3.5">
+                <p className="text-xs opacity-80">
+                  Tik op de lichtkleuren om samen te voegen (elke tik voegt licht toe).
+                </p>
+
+                <div className="grid grid-cols-3 gap-2">
+                  {rgbPots.map((pot) => (
+                    <button
+                      key={pot.key}
+                      type="button"
+                      data-testid={`mix-tap-rgb-${pot.key}`}
+                      onClick={() => {
+                        const next = addRgbScoop(rgbMix, pot.key, 85);
                         setRgbMix(next);
-                        emitColorMix(mixRgbColors(next));
+                        emitColorMixImmediate(mixRgbColors(next));
                       }}
-                      className="w-full accent-slate-900 cursor-pointer"
-                    />
+                      style={{ backgroundColor: pot.bg }}
+                      className="min-h-[54px] px-2 py-2.5 rounded-xl border-2 border-white/25 text-white font-bold text-sm shadow-sm active:scale-[0.97] transition-transform"
+                    >
+                      + {pot.label}
+                    </button>
+                  ))}
+                </div>
+
+                {activeRgbEntries.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {activeRgbEntries.map((pot) => (
+                      <button
+                        key={pot.key}
+                        type="button"
+                        onClick={() => {
+                          const next = removeRgbScoop(rgbMix, pot.key, 85);
+                          setRgbMix(next);
+                          emitColorMixImmediate(mixRgbColors(next));
+                        }}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/20 text-xs font-semibold"
+                      >
+                        <span
+                          className="w-2.5 h-2.5 rounded-full"
+                          style={{ backgroundColor: pot.bg }}
+                        />
+                        <span>
+                          {pot.label} ({Math.round((rgbMix[pot.key] / 255) * 100)}%)
+                        </span>
+                        <span aria-hidden="true">−</span>
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRgbMix(EMPTY_RGB_MIX);
+                        emitColorMixImmediate('#000000');
+                      }}
+                      className="px-2.5 py-1 rounded-lg border border-current/25 text-xs font-semibold"
+                    >
+                      Opnieuw
+                    </button>
                   </div>
-                ))}
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setShowFineTune((v) => !v)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold opacity-75 hover:opacity-100"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{showFineTune ? 'Verberg schuifjes' : 'Fijn afstellen (RGB)'}</span>
+                </button>
+
+                {showFineTune && (
+                  <div className="space-y-2.5 pt-2 border-t border-current/15">
+                    {(
+                      [
+                        { key: 'r', label: 'Rood (R)', accent: '#E11D48' },
+                        { key: 'g', label: 'Groen (G)', accent: '#16A34A' },
+                        { key: 'b', label: 'Blauw (B)', accent: '#2563EB' },
+                      ] as const
+                    ).map((slider) => (
+                      <div key={slider.key} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs font-semibold">
+                          <span className="flex items-center gap-2">
+                            <span
+                              className="w-3 h-3 rounded-full inline-block"
+                              style={{ backgroundColor: slider.accent }}
+                            />
+                            {slider.label}
+                          </span>
+                          <span className="font-mono tabular-nums">{rgbMix[slider.key]}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={255}
+                          value={rgbMix[slider.key]}
+                          aria-label={`Meng ${slider.label}`}
+                          onChange={(e) => {
+                            const next = { ...rgbMix, [slider.key]: Number(e.target.value) };
+                            setRgbMix(next);
+                            emitColorMixThrottled(mixRgbColors(next));
+                          }}
+                          className="w-full accent-slate-900 cursor-pointer"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
             {canVote && (
               <button
                 type="button"
-                onClick={() => onColorMix?.(currentHex)}
+                onClick={() => emitColorMixImmediate(currentHex)}
                 className="w-full min-h-[44px] rounded-xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 transition-colors"
               >
-                Kleur doorsturen naar paaltje
+                Kleur vastzetten op paaltje
               </button>
             )}
           </div>
         </main>
 
         <footer className="text-center text-xs opacity-80">
-          Je hele scherm kleurt mee met jouw mengsel
+          Je hele scherm kleurt direct mee met jouw mengsel
         </footer>
       </div>
     );

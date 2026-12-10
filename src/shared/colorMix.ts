@@ -150,3 +150,61 @@ export function computeColorMatchPercent(hexA: string, hexB: string): number {
   const ratio = 1 - clamp(dist / maxDist, 0, 1);
   return Math.round(ratio * 100);
 }
+
+export const EMPTY_PAINT_MIX: PaintMixInput = {
+  red: 0,
+  yellow: 0,
+  blue: 0,
+  white: 0,
+  black: 0,
+};
+
+export const EMPTY_RGB_MIX: RgbMixInput = {
+  r: 0,
+  g: 0,
+  b: 0,
+};
+
+export function addPaintScoop(
+  current: PaintMixInput,
+  key: keyof PaintMixInput,
+  step = 25
+): PaintMixInput {
+  return {
+    ...current,
+    [key]: clamp(current[key] + step, 0, 100),
+  };
+}
+
+export function removePaintScoop(
+  current: PaintMixInput,
+  key: keyof PaintMixInput,
+  step = 25
+): PaintMixInput {
+  return {
+    ...current,
+    [key]: clamp(current[key] - step, 0, 100),
+  };
+}
+
+export function addRgbScoop(
+  current: RgbMixInput,
+  key: keyof RgbMixInput,
+  step = 85
+): RgbMixInput {
+  return {
+    ...current,
+    [key]: clamp(current[key] + step, 0, 255),
+  };
+}
+
+export function removeRgbScoop(
+  current: RgbMixInput,
+  key: keyof RgbMixInput,
+  step = 85
+): RgbMixInput {
+  return {
+    ...current,
+    [key]: clamp(current[key] - step, 0, 255),
+  };
+}

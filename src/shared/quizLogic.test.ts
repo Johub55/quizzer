@@ -1,10 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  EMPTY_PAINT_MIX,
+  EMPTY_RGB_MIX,
+  addPaintScoop,
+  addRgbScoop,
   computeColorMatchPercent,
   isColorLight,
   mixPaintColors,
   mixRgbColors,
+  removePaintScoop,
+  removeRgbScoop,
 } from './colorMix.ts';
 import {
   computeCircleMapLayout,
@@ -93,6 +99,42 @@ test('paint mixing creates expected secondary hues and color match scoring works
   assert.equal(rgbBlue, '#2563EB');
   assert.equal(isColorLight('#FEF08A'), true);
   assert.equal(isColorLight('#172554'), false);
+});
+
+test('tap-to-mix scoop helpers create intuitive primary/secondary mixes with forgiving tolerance', () => {
+  // 1x Blauw + 1x Geel -> exact Groen (#16A84C)
+  let paint = addPaintScoop(EMPTY_PAINT_MIX, 'blue');
+  paint = addPaintScoop(paint, 'yellow');
+  const greenHex = mixPaintColors(paint);
+  assert.equal(greenHex, '#16A84C');
+  assert.equal(computeColorMatchPercent(greenHex, '#16A84C'), 100);
+
+  // Imprecise 2x Blauw + 1x Geel still easily passes the 65% threshold
+  const unevenGreen = mixPaintColors(addPaintScoop(paint, 'blue'));
+  assert.ok(computeColorMatchPercent(unevenGreen, '#16A84C') >= 65);
+
+  // Removing the extra scoop restores exact Groen
+  const restored = mixPaintColors(removePaintScoop(addPaintScoop(paint, 'blue'), 'blue'));
+  assert.equal(restored, '#16A84C');
+
+  // 1x Rood + 1x Geel -> exact Oranje (#F47212), 1x Rood + 1x Blauw -> exact Paars (#8E2ECE)
+  const orangeHex = mixPaintColors(addPaintScoop(addPaintScoop(EMPTY_PAINT_MIX, 'red'), 'yellow'));
+  const purpleHex = mixPaintColors(addPaintScoop(addPaintScoop(EMPTY_PAINT_MIX, 'red'), 'blue'));
+  assert.equal(orangeHex, '#F47212');
+  assert.equal(purpleHex, '#8E2ECE');
+
+  // Pure wrong colors remain below the 65% threshold against Groen
+  const pureBlueHex = mixPaintColors(addPaintScoop(EMPTY_PAINT_MIX, 'blue'));
+  const pureRedHex = mixPaintColors(addPaintScoop(EMPTY_PAINT_MIX, 'red'));
+  assert.ok(computeColorMatchPercent(pureBlueHex, '#16A84C') < 65);
+  assert.ok(computeColorMatchPercent(pureRedHex, '#16A84C') < 65);
+
+  // RGB scoop helpers clamp cleanly between 0 and 255
+  let rgb = addRgbScoop(EMPTY_RGB_MIX, 'g');
+  rgb = addRgbScoop(rgb, 'b');
+  assert.deepEqual(rgb, { r: 0, g: 85, b: 85 });
+  rgb = removeRgbScoop(rgb, 'b');
+  assert.deepEqual(rgb, { r: 0, g: 85, b: 0 });
 });
 
 test('evaluateRoundElimination evaluates color-mix and estimation rounds accurately', () => {
