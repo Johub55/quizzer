@@ -660,7 +660,13 @@ export function QuizEditor({
                     <div className="flex items-center gap-2 mt-2.5">
                       <button
                         type="button"
-                        onClick={() => onStartLiveQuiz(q.id)}
+                        onClick={() => {
+                          if (q.id === draft.id) {
+                            void handleSaveAndStartLive();
+                          } else {
+                            onStartLiveQuiz(q.id);
+                          }
+                        }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 text-white text-xs font-semibold hover:bg-blue-700 transition-colors whitespace-nowrap"
                       >
                         <Play className="w-3.5 h-3.5" aria-hidden="true" />

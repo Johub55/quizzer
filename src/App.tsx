@@ -87,7 +87,10 @@ function mergeQuizLists(localList: Quiz[], cloudList: Quiz[]): Quiz[] {
     map.set(q.id, q);
   }
   for (const q of cloudList) {
-    map.set(q.id, q);
+    const existing = map.get(q.id);
+    if (!existing || (q.updatedAt || '') >= (existing.updatedAt || '')) {
+      map.set(q.id, q);
+    }
   }
   return Array.from(map.values());
 }
