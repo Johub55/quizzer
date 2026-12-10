@@ -149,6 +149,12 @@ export function parseImportedQuizJson(rawText: string): Quiz {
         ...(typeof mediaRaw.title === 'string' && mediaRaw.title.trim()
           ? { title: mediaRaw.title.trim() }
           : {}),
+        ...(mediaRaw.showAfterAnswer ? { showAfterAnswer: true } : {}),
+        ...(mediaRaw.timing === 'question_only' ||
+        mediaRaw.timing === 'also_after' ||
+        mediaRaw.timing === 'after_reveal_only'
+          ? { timing: mediaRaw.timing }
+          : {}),
       },
       options: finalOptions,
       correctColors:

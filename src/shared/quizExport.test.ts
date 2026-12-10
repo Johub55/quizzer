@@ -32,7 +32,12 @@ function makeSampleQuiz(): Quiz {
         questionType: 'choice',
         prompt: 'Welke kleur hoort bij Noord?',
         subtitle: '',
-        media: { type: 'none', url: '' },
+        media: {
+          type: 'youtube',
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          showAfterAnswer: true,
+          timing: 'after_reveal_only',
+        },
         options: [
           { color: 'red', label: 'Rood' },
           { color: 'blue', label: 'Blauw' },
@@ -63,6 +68,9 @@ test('serializeQuizForExport and parseImportedQuizJson round-trip quizzes with W
   assert.match(imported.title, /Aardrijkskunde & Kleurmengen 3B \(geïmporteerd\)/);
   assert.equal(imported.questions.length, 1);
   assert.equal(imported.questions[0].isWildcard, true);
+  assert.equal(imported.questions[0].media.type, 'youtube');
+  assert.equal(imported.questions[0].media.showAfterAnswer, true);
+  assert.equal(imported.questions[0].media.timing, 'after_reveal_only');
   assert.deepEqual(imported.questions[0].correctColors, ['blue']);
 });
 

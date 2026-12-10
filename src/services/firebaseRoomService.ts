@@ -45,11 +45,19 @@ interface StoredHostSecret {
 
 function readStoredHostSecret(roomCode: string): string | null {
   try {
-    const raw = window.sessionStorage.getItem(HOST_SECRET_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredHostSecret;
-    if (parsed.roomCode === roomCode && typeof parsed.secret === 'string') {
-      return parsed.secret;
+    const localRaw = window.localStorage.getItem(HOST_SECRET_STORAGE_KEY);
+    if (localRaw) {
+      const parsed = JSON.parse(localRaw) as StoredHostSecret;
+      if (parsed.roomCode === roomCode && typeof parsed.secret === 'string') {
+        return parsed.secret;
+      }
+    }
+    const sessionRaw = window.sessionStorage.getItem(HOST_SECRET_STORAGE_KEY);
+    if (sessionRaw) {
+      const parsed = JSON.parse(sessionRaw) as StoredHostSecret;
+      if (parsed.roomCode === roomCode && typeof parsed.secret === 'string') {
+        return parsed.secret;
+      }
     }
   } catch {
     // Ignore storage issues
@@ -58,11 +66,14 @@ function readStoredHostSecret(roomCode: string): string | null {
 }
 
 function writeStoredHostSecret(roomCode: string, secret: string): void {
+  const payload = JSON.stringify({ roomCode, secret });
   try {
-    window.sessionStorage.setItem(
-      HOST_SECRET_STORAGE_KEY,
-      JSON.stringify({ roomCode, secret })
-    );
+    window.localStorage.setItem(HOST_SECRET_STORAGE_KEY, payload);
+  } catch {
+    // Ignore storage issues
+  }
+  try {
+    window.sessionStorage.setItem(HOST_SECRET_STORAGE_KEY, payload);
   } catch {
     // Ignore storage issues
   }
@@ -378,7 +389,12 @@ export async function createFirebaseRoom(quiz: Quiz): Promise<{
         liveTargetHex: null,
         liveMinMatchPercent: null,
         liveTargetNumber: null,
-        mediaPlayback: { command: 'pause', nonce: Date.now() },
+        mediaPlayback: {
+          command: 'pause',
+          nonce: Date.now(),
+          showDuringResults: false,
+          spotlightMedia: false,
+        },
         roundSummary: null,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -600,7 +616,14 @@ export function hostStartQuestionFirestore(
       liveMinMatchPercent: null,
       liveTargetNumber: null,
       roundSummary: null,
-      mediaPlayback: { command: 'pause', nonce: Date.now() },
+      mediaPlayback: {
+        command: 'pause',
+        nonce: Date.now(),
+        showDuringResults:
+          (q?.media?.timing ?? (q?.media?.showAfterAnswer ? 'also_after' : 'question_only')) !==
+          'question_only',
+        spotlightMedia: false,
+      },
       updatedAt: serverTimestamp(),
     });
 
@@ -650,7 +673,12 @@ export function hostStartAutoEstimationFirestore(
       liveMinMatchPercent: null,
       liveTargetNumber: null,
       roundSummary: null,
-      mediaPlayback: { command: 'pause', nonce: Date.now() },
+      mediaPlayback: {
+        command: 'pause',
+        nonce: Date.now(),
+        showDuringResults: false,
+        spotlightMedia: false,
+      },
       updatedAt: serverTimestamp(),
     });
 
@@ -742,7 +770,7 @@ export function hostSetPhaseFirestore(
     } else {
       batch.update(roomRef, {
         phase: nextPhase,
-        answersLocked: nextPhase === 'MAP_CIRCLES' ? true : nextPhase === 'QUESTION' ? false : snapshot.answersLocked,
+        answersLocked: nextPhase === 'MAP_CIRCLES' ? true : snapshot.answersLocked,
         updatedAt: serverTimestamp(),
       });
     }

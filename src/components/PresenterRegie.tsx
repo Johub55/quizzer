@@ -9,6 +9,7 @@ import {
   Eye,
   Film,
   Lock,
+  Maximize2,
   Palette,
   Pause,
   Play,
@@ -52,6 +53,8 @@ interface PresenterRegieProps {
   onReviveAll: () => void;
   onTogglePlayerEliminated: (playerId: string, eliminated: boolean) => void;
   onMediaControl: (command: 'play' | 'pause' | 'restart') => void;
+  onToggleMediaDuringResults: (show: boolean) => void;
+  onToggleSpotlightMedia: (spotlight: boolean) => void;
   onEndSession: () => void;
 }
 
@@ -70,6 +73,8 @@ export function PresenterRegie({
   onReviveAll,
   onTogglePlayerEliminated,
   onMediaControl,
+  onToggleMediaDuringResults,
+  onToggleSpotlightMedia,
   onEndSession,
 }: PresenterRegieProps) {
   const [copiedLink, setCopiedLink] = useState<'join' | 'beamer' | null>(null);
@@ -365,18 +370,32 @@ export function PresenterRegie({
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() =>
-                  setInspectQuestionIdx((prev) =>
-                    prev === null ? snapshot.currentQuestionIndex : null
-                  )
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>{inspectQuestionIdx !== null ? 'Verberg spiekbrief' : 'Spiek volgende vraag'}</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {snapshot.phase !== 'LOBBY' && !snapshot.isAutoEstimationActive && (
+                  <button
+                    type="button"
+                    data-testid="btn-reset-current-question"
+                    onClick={() => onStartQuestion(snapshot.currentQuestionIndex)}
+                    title="Wis alle antwoorden voor deze huidige vraag en begin de vraag opnieuw"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                  >
+                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                    <span>Reset vraag</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setInspectQuestionIdx((prev) =>
+                      prev === null ? snapshot.currentQuestionIndex : null
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>{inspectQuestionIdx !== null ? 'Verberg spiekbrief' : 'Spiek volgende vraag'}</span>
+                </button>
+              </div>
             </div>
 
             {inspectedQuestion && (
@@ -430,10 +449,11 @@ export function PresenterRegie({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-1">
               <button
                 type="button"
+                data-testid="btn-show-question"
                 onClick={() =>
-                  snapshot.isAutoEstimationActive
-                    ? onSetPhase('QUESTION')
-                    : onStartQuestion(snapshot.currentQuestionIndex)
+                  snapshot.phase === 'LOBBY' && !snapshot.isAutoEstimationActive
+                    ? onStartQuestion(snapshot.currentQuestionIndex)
+                    : onSetPhase('QUESTION')
                 }
                 className={`min-h-[56px] px-4 py-3 rounded-xl border text-left transition-colors flex flex-col justify-center ${
                   snapshot.phase === 'QUESTION'
@@ -527,38 +547,116 @@ export function PresenterRegie({
                 </span>
               </div>
 
-              {currentQuestion?.media.type === 'video' && currentQuestion.media.url && (
-                <div className="flex items-center gap-1.5">
+              {currentQuestion?.media.url && (() => {
+                const mediaTiming =
+                  currentQuestion.media.timing ??
+                  (currentQuestion.media.showAfterAnswer ? 'also_after' : 'question_only');
+                const currentShown = Boolean(
+                  snapshot.mediaPlayback.showDuringResults ?? mediaTiming !== 'question_only'
+                );
+                const canSpotlight =
+                  snapshot.phase === 'REVEAL_RESULT' &&
+                  (mediaTiming === 'after_reveal_only' || currentShown);
+
+                return (
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="text-xs font-medium text-slate-500 flex items-center gap-1 mr-1">
                     <Film className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Video op Beamer:</span>
+                    <span>Media op Beamer:</span>
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => onMediaControl('play')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
-                  >
-                    <Play className="w-3 h-3" aria-hidden="true" />
-                    <span>Speel</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onMediaControl('pause')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <Pause className="w-3 h-3" aria-hidden="true" />
-                    <span>Pauze</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onMediaControl('restart')}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                    <span>Opnieuw</span>
-                  </button>
+                  {mediaTiming === 'after_reveal_only' ? (
+                    <span
+                      data-testid="regie-media-after-reveal-badge"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold"
+                    >
+                      <Eye className="w-3 h-3" aria-hidden="true" />
+                      <span>
+                        {snapshot.phase === 'REVEAL_RESULT'
+                          ? 'Nu zichtbaar (uitslag)'
+                          : 'Verborgen tot uitslag (geen spoilers)'}
+                      </span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid="btn-toggle-media-results"
+                      onClick={() => onToggleMediaDuringResults(!currentShown)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                        currentShown
+                          ? 'bg-emerald-600 border-emerald-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Eye className="w-3 h-3" aria-hidden="true" />
+                      <span>
+                        {currentShown
+                          ? 'Zichtbaar bij uitslag (aan)'
+                          : 'Toon ook bij rondjes/uitslag'}
+                      </span>
+                    </button>
+                  )}
+                  {canSpotlight && (
+                    <button
+                      type="button"
+                      data-testid="btn-toggle-spotlight-media"
+                      onClick={() =>
+                        onToggleSpotlightMedia(!snapshot.mediaPlayback.spotlightMedia)
+                      }
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors ${
+                        snapshot.mediaPlayback.spotlightMedia
+                          ? 'bg-blue-600 border-blue-600 text-white'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Maximize2 className="w-3 h-3" aria-hidden="true" />
+                      <span>
+                        {snapshot.mediaPlayback.spotlightMedia
+                          ? 'Terug naar rondjes + video'
+                          : 'Filmpje schermvullend'}
+                      </span>
+                    </button>
+                  )}
+                  {currentQuestion.media.type === 'video' && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => onMediaControl('play')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                      >
+                        <Play className="w-3 h-3" aria-hidden="true" />
+                        <span>Speel</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onMediaControl('pause')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <Pause className="w-3 h-3" aria-hidden="true" />
+                        <span>Pauze</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onMediaControl('restart')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                        <span>Opnieuw</span>
+                      </button>
+                    </>
+                  )}
+                  {currentQuestion.media.type === 'youtube' && (
+                    <button
+                      type="button"
+                      onClick={() => onMediaControl('restart')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                    >
+                      <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                      <span>Herstart video</span>
+                    </button>
+                  )}
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Optional Wildcard Comeback Controls */}

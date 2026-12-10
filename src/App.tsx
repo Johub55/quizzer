@@ -35,6 +35,30 @@ import {
 import type { PillarColorId, Quiz, RoomPhase, RoomSnapshot } from './shared/types';
 
 const LOCAL_QUIZZES_KEY = 'paaltjesquiz_local_quizzes_v1';
+const ACTIVE_HOST_SESSION_KEY = 'paaltjesquiz_active_host_v1';
+const ACTIVE_PLAYER_SESSION_KEY = 'paaltjesquiz_active_player_v1';
+
+function readStoredJson<T>(key: string): T | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredJson(key: string, value: unknown | null): void {
+  try {
+    if (value === null) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(value));
+    }
+  } catch {
+    // Ignore storage failures
+  }
+}
 
 function readLocalQuizzes(): Quiz[] {
   try {
@@ -107,12 +131,29 @@ function ClassroomApp({
   const [user, setUser] = useState<User | null>(null);
   const [quizzes, setQuizzes] = useState<Quiz[]>(() => readLocalQuizzes());
   const [loadingQuizzes, setLoadingQuizzes] = useState(true);
-  const [view, setView] = useState<AppView>(() =>
-    initialMode === 'editor' ? 'editor' : 'join'
-  );
 
-  const [hostSession, setHostSession] = useState<StoredHostSession | null>(null);
-  const [playerSession, setPlayerSession] = useState<StoredPlayerSession | null>(null);
+  const [hostSession, setHostSession] = useState<StoredHostSession | null>(() =>
+    readStoredJson<StoredHostSession>(ACTIVE_HOST_SESSION_KEY)
+  );
+  const [playerSession, setPlayerSession] = useState<StoredPlayerSession | null>(() => {
+    const stored = readStoredJson<StoredPlayerSession>(ACTIVE_PLAYER_SESSION_KEY);
+    if (initialRoomCode && stored && stored.roomCode !== initialRoomCode) {
+      return null;
+    }
+    return stored;
+  });
+  const [view, setView] = useState<AppView>(() => {
+    if (initialMode === 'editor') return 'editor';
+    const storedPlayer = readStoredJson<StoredPlayerSession>(ACTIVE_PLAYER_SESSION_KEY);
+    if (initialRoomCode) {
+      return storedPlayer && storedPlayer.roomCode === initialRoomCode ? 'player' : 'join';
+    }
+    const storedHost = readStoredJson<StoredHostSession>(ACTIVE_HOST_SESSION_KEY);
+    if (storedHost) return 'regie';
+    if (storedPlayer) return 'player';
+    return 'join';
+  });
+
   const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<
     'connecting' | 'connected' | 'disconnected'
@@ -154,6 +195,7 @@ function ClassroomApp({
           setConnectionStatus('connected');
         },
         onNotFound: () => {
+          writeStoredJson(ACTIVE_HOST_SESSION_KEY, null);
           setHostSession(null);
           setSnapshot(null);
           setConnectionStatus('disconnected');
@@ -177,6 +219,7 @@ function ClassroomApp({
           setConnectionStatus('connected');
         },
         onNotFound: () => {
+          writeStoredJson(ACTIVE_PLAYER_SESSION_KEY, null);
           setPlayerSession(null);
           setSnapshot(null);
           setConnectionStatus('disconnected');
@@ -233,6 +276,14 @@ function ClassroomApp({
         : [...prev, normalized];
     });
 
+    if (hostSession && snapshot && snapshot.quiz.id === normalized.id) {
+      try {
+        await hostUpdateRoomFieldsFirestore(hostSession.roomCode, { quiz: normalized });
+      } catch {
+        // Ignore live sync failures if room is closed or offline
+      }
+    }
+
     if (user?.emailVerified) {
       try {
         const cloudSaved = await saveCloudQuiz(normalized);
@@ -264,9 +315,13 @@ function ClassroomApp({
     }
   };
 
-  const handleStartQuizAsHost = async (quizId: string) => {
+  const handleStartQuizAsHost = async (quizId: string, quizOverride?: Quiz) => {
     setJoinError(null);
-    const chosen = quizzes.find((q) => q.id === quizId) || quizzes[0];
+    const chosen =
+      quizOverride ||
+      readLocalQuizzes().find((q) => q.id === quizId) ||
+      quizzes.find((q) => q.id === quizId) ||
+      quizzes[0];
     if (!chosen) {
       setView('editor');
       return;
@@ -275,6 +330,8 @@ function ClassroomApp({
     try {
       setConnectionStatus('connecting');
       const created = await createFirebaseRoom(chosen);
+      writeStoredJson(ACTIVE_PLAYER_SESSION_KEY, null);
+      writeStoredJson(ACTIVE_HOST_SESSION_KEY, created);
       setPlayerSession(null);
       setHostSession(created);
       setView('regie');
@@ -291,8 +348,11 @@ function ClassroomApp({
     try {
       setConnectionStatus('connecting');
       const { playerId } = await joinFirebaseRoomAsPlayer(roomCode, playerName);
+      const nextPlayerSession = { roomCode, playerId, name: playerName };
+      writeStoredJson(ACTIVE_HOST_SESSION_KEY, null);
+      writeStoredJson(ACTIVE_PLAYER_SESSION_KEY, nextPlayerSession);
       setHostSession(null);
-      setPlayerSession({ roomCode, playerId, name: playerName });
+      setPlayerSession(nextPlayerSession);
       setView('player');
     } catch (err) {
       setConnectionStatus('disconnected');
@@ -303,12 +363,14 @@ function ClassroomApp({
   };
 
   const handleLeavePlayer = () => {
+    writeStoredJson(ACTIVE_PLAYER_SESSION_KEY, null);
     setPlayerSession(null);
     setSnapshot(null);
     setView('join');
   };
 
   const handleEndHostSession = () => {
+    writeStoredJson(ACTIVE_HOST_SESSION_KEY, null);
     setHostSession(null);
     setSnapshot(null);
     setView('join');
@@ -342,6 +404,25 @@ function ClassroomApp({
         />
       );
     }
+  }
+
+  if (view === 'player' && playerSession && !snapshot) {
+    return (
+      <div className="min-h-screen bg-[#0B1120] text-slate-100 flex items-center justify-center p-6">
+        <div className="text-center space-y-3">
+          <p className="text-sm text-slate-300">
+            Paaltje voor kamer <strong className="font-mono text-amber-300">{playerSession.roomCode}</strong> herstellen...
+          </p>
+          <button
+            type="button"
+            onClick={handleLeavePlayer}
+            className="px-4 py-2 rounded-lg border border-slate-700 text-xs font-semibold text-slate-300 hover:bg-slate-800"
+          >
+            Terug naar startpagina
+          </button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -460,8 +541,21 @@ function ClassroomApp({
             onSignOutGoogle={() => void handleSignOutGoogle()}
             onSaveQuiz={handleSaveQuiz}
             onDeleteQuiz={handleDeleteQuiz}
-            onStartLiveQuiz={(id) => void handleStartQuizAsHost(id)}
+            onStartLiveQuiz={(id, quizOverride) => void handleStartQuizAsHost(id, quizOverride)}
           />
+        ) : view === 'regie' && hostSession && !snapshot ? (
+          <div className="max-w-3xl mx-auto px-6 py-16 text-center space-y-3">
+            <p className="text-sm font-medium text-slate-700">
+              Live regie voor kamer <strong className="font-mono text-slate-900">{hostSession.roomCode}</strong> herstellen...
+            </p>
+            <button
+              type="button"
+              onClick={handleEndHostSession}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              Sessie sluiten
+            </button>
+          </div>
         ) : view === 'regie' && snapshot && hostSession ? (
           <PresenterRegie
             snapshot={snapshot}
@@ -544,8 +638,45 @@ function ClassroomApp({
               );
             }}
             onMediaControl={(command) => {
+              const qMedia = snapshot.quiz.questions[snapshot.currentQuestionIndex]?.media;
+              const fallbackShow =
+                (qMedia?.timing ?? (qMedia?.showAfterAnswer ? 'also_after' : 'question_only')) !==
+                'question_only';
               void hostUpdateRoomFieldsFirestore(hostSession.roomCode, {
-                mediaPlayback: { command, nonce: Date.now() },
+                mediaPlayback: {
+                  command,
+                  nonce: Date.now(),
+                  showDuringResults: Boolean(
+                    snapshot.mediaPlayback.showDuringResults ?? fallbackShow
+                  ),
+                  spotlightMedia: Boolean(snapshot.mediaPlayback.spotlightMedia),
+                },
+              });
+            }}
+            onToggleMediaDuringResults={(show) => {
+              void hostUpdateRoomFieldsFirestore(hostSession.roomCode, {
+                mediaPlayback: {
+                  command: snapshot.mediaPlayback.command || 'pause',
+                  nonce: snapshot.mediaPlayback.nonce || Date.now(),
+                  showDuringResults: show,
+                  spotlightMedia: Boolean(snapshot.mediaPlayback.spotlightMedia),
+                },
+              });
+            }}
+            onToggleSpotlightMedia={(spotlight) => {
+              const qMedia = snapshot.quiz.questions[snapshot.currentQuestionIndex]?.media;
+              const fallbackShow =
+                (qMedia?.timing ?? (qMedia?.showAfterAnswer ? 'also_after' : 'question_only')) !==
+                'question_only';
+              void hostUpdateRoomFieldsFirestore(hostSession.roomCode, {
+                mediaPlayback: {
+                  command: snapshot.mediaPlayback.command || 'pause',
+                  nonce: snapshot.mediaPlayback.nonce || Date.now(),
+                  showDuringResults: Boolean(
+                    snapshot.mediaPlayback.showDuringResults ?? fallbackShow
+                  ),
+                  spotlightMedia: spotlight,
+                },
               });
             }}
             onEndSession={handleEndHostSession}

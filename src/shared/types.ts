@@ -124,10 +124,14 @@ export const PILLAR_COLOR_META: Record<PillarColorId, PillarColorMeta> = {
 
 export type MediaType = 'none' | 'video' | 'youtube' | 'image';
 
+export type MediaDisplayTiming = 'question_only' | 'also_after' | 'after_reveal_only';
+
 export interface QuizMedia {
   type: MediaType;
   url: string;
   title?: string;
+  showAfterAnswer?: boolean;
+  timing?: MediaDisplayTiming;
 }
 
 export interface AnswerOption {
@@ -217,6 +221,8 @@ export interface PlayerState {
 export interface MediaPlaybackState {
   command: 'play' | 'pause' | 'restart';
   nonce: number;
+  showDuringResults?: boolean;
+  spotlightMedia?: boolean;
 }
 
 export type ColorBreakdown = Record<PillarColorId, number> & {

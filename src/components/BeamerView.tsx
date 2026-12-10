@@ -92,11 +92,16 @@ function BeamerStage({
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const lastMediaNonceRef = useRef<number>(0);
+  const [youtubeRestartKey, setYoutubeRestartKey] = useState(0);
 
   useEffect(() => {
     const { command, nonce } = snapshot.mediaPlayback;
     if (nonce === lastMediaNonceRef.current) return;
     lastMediaNonceRef.current = nonce;
+
+    if (command === 'restart') {
+      setYoutubeRestartKey((prev) => prev + 1);
+    }
 
     const video = videoRef.current;
     if (!video) return;
@@ -119,6 +124,67 @@ function BeamerStage({
         : { kind: 'none' as const, embedUrl: '', rawUrl: '' },
     [currentQuestion]
   );
+
+  const mediaTiming =
+    currentQuestion?.media.timing ??
+    (currentQuestion?.media.showAfterAnswer ? 'also_after' : 'question_only');
+  const allowPostAnswerMedia = Boolean(
+    snapshot.mediaPlayback.showDuringResults ?? mediaTiming !== 'question_only'
+  );
+  const showMediaOnQuestion =
+    parsedMedia.kind !== 'none' && mediaTiming !== 'after_reveal_only';
+  const showMediaOnCircles =
+    parsedMedia.kind !== 'none' &&
+    mediaTiming !== 'after_reveal_only' &&
+    allowPostAnswerMedia;
+  const showMediaOnReveal =
+    parsedMedia.kind !== 'none' &&
+    (mediaTiming === 'after_reveal_only' || allowPostAnswerMedia);
+  const showMediaInCurrentStage =
+    snapshot.phase === 'MAP_CIRCLES'
+      ? showMediaOnCircles
+      : snapshot.phase === 'REVEAL_RESULT'
+        ? showMediaOnReveal
+        : false;
+  const isRevealSpotlight =
+    snapshot.phase === 'REVEAL_RESULT' &&
+    showMediaOnReveal &&
+    Boolean(snapshot.mediaPlayback.spotlightMedia);
+
+  const renderMediaBox = (className: string) => {
+    if (parsedMedia.kind === 'none') return null;
+    return (
+      <div className={className}>
+        {parsedMedia.kind === 'video' && (
+          <video
+            ref={videoRef}
+            src={parsedMedia.embedUrl}
+            controls
+            playsInline
+            className="w-full h-full object-contain"
+          />
+        )}
+        {parsedMedia.kind === 'youtube' && (
+          <iframe
+            key={`${currentQuestion?.id}-${youtubeRestartKey}`}
+            src={parsedMedia.embedUrl}
+            title={currentQuestion?.media.title || 'Quizvideo'}
+            allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+            allowFullScreen
+            className="w-full h-full border-0"
+          />
+        )}
+        {parsedMedia.kind === 'image' && (
+          <img
+            src={parsedMedia.embedUrl}
+            alt={currentQuestion?.media.title || currentQuestion?.prompt || 'Quizafbeelding'}
+            referrerPolicy="no-referrer"
+            className="w-full h-full object-contain"
+          />
+        )}
+      </div>
+    );
+  };
 
   const activePlayers = snapshot.players.filter((p) => !p.eliminated);
   const eliminatedPlayers = snapshot.players.filter((p) => p.eliminated);
@@ -299,37 +365,11 @@ function BeamerStage({
               )}
             </div>
 
-            {/* Optional Video / YouTube / Image Showcase */}
-            {parsedMedia.kind !== 'none' && (
-              <div className="w-full max-w-3xl mx-auto aspect-video rounded-2xl overflow-hidden border border-slate-800 bg-black shadow-2xl">
-                {parsedMedia.kind === 'video' && (
-                  <video
-                    ref={videoRef}
-                    src={parsedMedia.embedUrl}
-                    controls
-                    playsInline
-                    className="w-full h-full object-contain"
-                  />
-                )}
-                {parsedMedia.kind === 'youtube' && (
-                  <iframe
-                    src={parsedMedia.embedUrl}
-                    title={currentQuestion.media.title || 'Quizvideo'}
-                    allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                    className="w-full h-full border-0"
-                  />
-                )}
-                {parsedMedia.kind === 'image' && (
-                  <img
-                    src={parsedMedia.embedUrl}
-                    alt={currentQuestion.media.title || currentQuestion.prompt}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-contain"
-                  />
-                )}
-              </div>
-            )}
+            {/* Optional Video / YouTube / Image Showcase (hidden when after_reveal_only) */}
+            {showMediaOnQuestion &&
+              renderMediaBox(
+                'w-full max-w-3xl mx-auto aspect-video rounded-2xl overflow-hidden border border-slate-800 bg-black shadow-2xl'
+              )}
 
             {/* Choice Options Grid (2..8 colors) */}
             {qType === 'choice' && currentQuestion.showLabelsOnBeamer && (
@@ -488,14 +528,62 @@ function BeamerStage({
                 )}
               </div>
 
-              <div className={isPreview ? 'h-[320px]' : 'h-[440px] lg:h-[500px]'}>
-                <CircleMapStage
-                  players={snapshot.players}
-                  phase={snapshot.phase}
-                  questionType={qType}
-                  effectiveCorrectColors={snapshot.effectiveCorrectColors}
-                />
-              </div>
+              {isRevealSpotlight ? (
+                <div
+                  data-testid="beamer-reveal-spotlight"
+                  className="space-y-4"
+                >
+                  <div
+                    data-testid="beamer-results-media"
+                    className="w-full max-w-4xl mx-auto space-y-2"
+                  >
+                    {renderMediaBox(
+                      'w-full aspect-video rounded-2xl overflow-hidden border border-slate-700 bg-black shadow-2xl'
+                    )}
+                    <p className="text-xs text-slate-400 text-center">
+                      {currentQuestion.media.title || 'Antwoordvideo'}
+                    </p>
+                  </div>
+                </div>
+              ) : showMediaInCurrentStage ? (
+                <div
+                  data-testid="beamer-results-media-split"
+                  className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-center"
+                >
+                  <div
+                    data-testid="beamer-results-media"
+                    className="lg:col-span-5 space-y-2"
+                  >
+                    {renderMediaBox(
+                      'w-full aspect-video rounded-2xl overflow-hidden border border-slate-700 bg-black shadow-2xl'
+                    )}
+                    <p className="text-xs text-slate-400 text-center">
+                      {currentQuestion.media.title || 'Media bij deze vraag'}
+                    </p>
+                  </div>
+                  <div
+                    className={`lg:col-span-7 ${
+                      isPreview ? 'h-[300px]' : 'h-[360px] lg:h-[460px]'
+                    }`}
+                  >
+                    <CircleMapStage
+                      players={snapshot.players}
+                      phase={snapshot.phase}
+                      questionType={qType}
+                      effectiveCorrectColors={snapshot.effectiveCorrectColors}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className={isPreview ? 'h-[320px]' : 'h-[440px] lg:h-[500px]'}>
+                  <CircleMapStage
+                    players={snapshot.players}
+                    phase={snapshot.phase}
+                    questionType={qType}
+                    effectiveCorrectColors={snapshot.effectiveCorrectColors}
+                  />
+                </div>
+              )}
 
               {/* Bottom distribution strip */}
               <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-800 pt-4 text-sm">
@@ -610,12 +698,21 @@ function BeamerStage({
 
       <footer className="flex items-center justify-between text-xs text-slate-500 border-t border-slate-800/80 pt-3">
         <span>Presentatievenster · PaaltjesQuiz</span>
-        {parsedMedia.kind !== 'none' && snapshot.phase === 'QUESTION' && (
-          <span className="flex items-center gap-1.5 text-slate-400">
-            <Film className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Media gekoppeld aan deze vraag</span>
-          </span>
-        )}
+        {parsedMedia.kind !== 'none' &&
+          ((snapshot.phase === 'QUESTION' && showMediaOnQuestion) ||
+            (snapshot.phase === 'MAP_CIRCLES' && showMediaOnCircles) ||
+            (snapshot.phase === 'REVEAL_RESULT' && showMediaOnReveal)) && (
+            <span className="flex items-center gap-1.5 text-slate-400">
+              <Film className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>
+                {snapshot.phase === 'REVEAL_RESULT' && mediaTiming === 'after_reveal_only'
+                  ? 'Antwoordmedia zichtbaar na uitslag'
+                  : snapshot.phase !== 'QUESTION'
+                    ? 'Media zichtbaar bij uitslag'
+                    : 'Media gekoppeld aan deze vraag'}
+              </span>
+            </span>
+          )}
       </footer>
     </div>
   );

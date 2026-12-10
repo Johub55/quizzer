@@ -34,6 +34,7 @@ import {
   PILLAR_COLORS,
   PILLAR_COLOR_META,
   type AutoEstimationTriggerMode,
+  type MediaDisplayTiming,
   type PillarColorId,
   type PlayerState,
   type QuestionType,
@@ -54,7 +55,7 @@ interface QuizEditorProps {
   onSignOutGoogle?: () => void;
   onSaveQuiz: (quiz: Quiz) => Promise<Quiz | null>;
   onDeleteQuiz: (id: string) => Promise<void>;
-  onStartLiveQuiz: (quizId: string) => void;
+  onStartLiveQuiz: (quizId: string, quizOverride?: Quiz) => void;
 }
 
 function createEmptyQuestion(index: number, type: QuestionType = 'choice'): QuizQuestion {
@@ -332,7 +333,12 @@ export function QuizEditor({
           : data.url;
       updateQuestion((q) => ({
         ...q,
-        media: { type: data.mediaType, url: mediaUrl, title: data.title },
+        media: {
+          ...q.media,
+          type: data.mediaType,
+          url: mediaUrl,
+          title: data.title,
+        },
       }));
       setFeedback({ kind: 'ok', text: `Bestand "${data.title}" geüpload en gekoppeld.` });
     } catch (err) {
@@ -345,10 +351,10 @@ export function QuizEditor({
     }
   };
 
-  const handleSave = async () => {
+  const handleSave = async (): Promise<Quiz | null> => {
     if (!draft.title.trim()) {
       setFeedback({ kind: 'err', text: 'Geef de quiz eerst een titel.' });
-      return;
+      return null;
     }
     setSaving(true);
     setFeedback(null);
@@ -358,8 +364,17 @@ export function QuizEditor({
       setSelectedQuizId(saved.id);
       setDraft(structuredClone(saved));
       setFeedback({ kind: 'ok', text: 'Quiz opgeslagen en direct klaar om te spelen.' });
+      return saved;
     } else {
       setFeedback({ kind: 'err', text: 'Opslaan mislukt. Controleer de velden.' });
+      return null;
+    }
+  };
+
+  const handleSaveAndStartLive = async () => {
+    const saved = await handleSave();
+    if (saved) {
+      onStartLiveQuiz(saved.id, saved);
     }
   };
 
@@ -497,7 +512,15 @@ export function QuizEditor({
       liveTargetNumber: null,
       effectiveTargetNumber: currentQuestion.estimation?.targetNumber ?? null,
       players: samplePlayers,
-      mediaPlayback: { command: 'pause', nonce: 0 },
+      mediaPlayback: {
+        command: 'pause',
+        nonce: 0,
+        showDuringResults:
+          (currentQuestion.media.timing ??
+            (currentQuestion.media.showAfterAnswer ? 'also_after' : 'question_only')) !==
+          'question_only',
+        spotlightMedia: false,
+      },
       roundSummary: isReveal
         ? {
             questionIndex: activeQIndex,
@@ -605,6 +628,10 @@ export function QuizEditor({
               )}
             </div>
           )}
+
+          <p className="text-[11px] text-slate-500 leading-relaxed bg-slate-50 border border-slate-200 rounded-xl px-3 py-2">
+            Quizzen die je opslaat blijven automatisch bewaard in deze browser (vergelijkbaar met cookies). Gebruik <strong className="text-slate-700">Exporteer (.json)</strong> om een back-up te bewaren of op een andere computer te openen.
+          </p>
 
           <ul className="divide-y divide-slate-100">
             {quizzes.map((q) => {
@@ -718,16 +745,15 @@ export function QuizEditor({
                 <Save className="w-4 h-4" aria-hidden="true" />
                 <span>{saving ? 'Opslaan...' : 'Quiz opslaan'}</span>
               </button>
-              {selectedQuizId && (
-                <button
-                  type="button"
-                  onClick={() => onStartLiveQuiz(selectedQuizId)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors whitespace-nowrap"
-                >
-                  <Play className="w-4 h-4" aria-hidden="true" />
-                  <span>Start live</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => void handleSaveAndStartLive()}
+                disabled={saving}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <Play className="w-4 h-4" aria-hidden="true" />
+                <span>Start live</span>
+              </button>
             </div>
           </div>
 
@@ -1287,7 +1313,7 @@ export function QuizEditor({
                         const parsed = parseMediaUrl(url);
                         updateQuestion((q) => ({
                           ...q,
-                          media: { type: parsed.kind, url },
+                          media: { ...q.media, type: parsed.kind, url },
                         }));
                       }}
                       placeholder="Plak een YouTube-link, video-URL (.mp4) of upload hiernaast"
@@ -1314,25 +1340,97 @@ export function QuizEditor({
                 </div>
 
                 {parsedPreview.kind !== 'none' && (
-                  <div className="aspect-video max-w-md rounded-xl overflow-hidden bg-black border border-slate-200">
-                    {parsedPreview.kind === 'video' && (
-                      <video src={parsedPreview.embedUrl} controls className="w-full h-full object-contain" />
-                    )}
-                    {parsedPreview.kind === 'youtube' && (
-                      <iframe
-                        src={parsedPreview.embedUrl}
-                        title="Video voorbeeld"
-                        className="w-full h-full border-0"
-                      />
-                    )}
-                    {parsedPreview.kind === 'image' && (
-                      <img
-                        src={parsedPreview.embedUrl}
-                        alt="Voorbeeld"
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-contain"
-                      />
-                    )}
+                  <div className="space-y-3">
+                    <div className="aspect-video max-w-md rounded-xl overflow-hidden bg-black border border-slate-200">
+                      {parsedPreview.kind === 'video' && (
+                        <video src={parsedPreview.embedUrl} controls className="w-full h-full object-contain" />
+                      )}
+                      {parsedPreview.kind === 'youtube' && (
+                        <iframe
+                          src={parsedPreview.embedUrl}
+                          title="Video voorbeeld"
+                          className="w-full h-full border-0"
+                        />
+                      )}
+                      {parsedPreview.kind === 'image' && (
+                        <img
+                          src={parsedPreview.embedUrl}
+                          alt="Voorbeeld"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-contain"
+                        />
+                      )}
+                    </div>
+
+                    {(() => {
+                      const currentTiming: MediaDisplayTiming =
+                        currentQuestion.media.timing ??
+                        (currentQuestion.media.showAfterAnswer ? 'also_after' : 'question_only');
+                      const timingOptions: {
+                        id: MediaDisplayTiming;
+                        label: string;
+                        hint: string;
+                      }[] = [
+                        {
+                          id: 'question_only',
+                          label: 'Alleen bij vraag',
+                          hint: 'Verdwijnt zodra de rondjeskaart komt',
+                        },
+                        {
+                          id: 'also_after',
+                          label: 'Vraag & uitslag',
+                          hint: 'Blijft ook tijdens rondjes en uitslag zichtbaar',
+                        },
+                        {
+                          id: 'after_reveal_only',
+                          label: 'Pas na uitslag (geen spoilers)',
+                          hint: 'Verborgen bij vraag & rondjes; verschijnt pas bij de uitslag',
+                        },
+                      ];
+                      return (
+                        <div className="space-y-2 max-w-2xl">
+                          <span className="block text-xs font-semibold text-slate-700">
+                            Wanneer is dit filmpje / deze afbeelding zichtbaar op het presentatiescherm?
+                          </span>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            {timingOptions.map((opt) => {
+                              const active = currentTiming === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  data-testid={`media-timing-${opt.id}`}
+                                  onClick={() =>
+                                    updateQuestion((q) => ({
+                                      ...q,
+                                      media: {
+                                        ...q.media,
+                                        timing: opt.id,
+                                        showAfterAnswer: opt.id !== 'question_only',
+                                      },
+                                    }))
+                                  }
+                                  className={`p-2.5 rounded-xl border text-left transition-colors ${
+                                    active
+                                      ? 'bg-slate-900 border-slate-900 text-white'
+                                      : 'bg-white border-slate-200 text-slate-800 hover:bg-slate-100'
+                                  }`}
+                                >
+                                  <p className="text-xs font-bold">{opt.label}</p>
+                                  <p
+                                    className={`text-[11px] mt-0.5 leading-snug ${
+                                      active ? 'text-slate-300' : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {opt.hint}
+                                  </p>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
               </div>
