@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { buildBackendWsUrl, getActiveBackendOrigin } from '../shared/links';
 import type { RoomSnapshot } from '../shared/types';
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected';
@@ -23,6 +24,10 @@ export function useQuizSocket(options: UseQuizSocketOptions = {}) {
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(serialized);
+    } else if (!buildBackendWsUrl(getActiveBackendOrigin())) {
+      setLastError(
+        'Geen live quizserver verbonden. Open deze pagina via de link van je docent of QR-code.'
+      );
     } else {
       queueRef.current.push(serialized);
     }
@@ -35,9 +40,14 @@ export function useQuizSocket(options: UseQuizSocketOptions = {}) {
 
     function connect() {
       if (!active) return;
+      const wsUrl = buildBackendWsUrl(getActiveBackendOrigin());
+      if (!wsUrl) {
+        setStatus('disconnected');
+        return;
+      }
+
       setStatus('connecting');
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      const ws = new WebSocket(wsUrl);
       wsRef.current = ws;
 
       ws.onopen = () => {

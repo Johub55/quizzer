@@ -14,6 +14,7 @@ import {
   getEffectiveCorrectColors,
   isChoiceSelectionCorrect,
   parseMediaUrl,
+  pickWildcardLotteryWinners,
   resolveSessionEstimationThreshold,
   shouldTriggerAutoEstimation,
 } from './quizLogic.ts';
@@ -234,3 +235,64 @@ test('computeCircleMapLayout places circles neatly clustered without overlaps', 
     }
   }
 });
+
+test('Wildcard comeback round keeps active players safe and revives eliminated players who answer right', () => {
+  const question: QuizQuestion = {
+    id: 'q-wc',
+    questionType: 'choice',
+    prompt: 'Wildcard vraag',
+    media: { type: 'none', url: '' },
+    options: [
+      { color: 'red', label: 'Rood' },
+      { color: 'blue', label: 'Blauw' },
+    ],
+    correctColors: ['blue'],
+    selectionRule: 'single',
+    showLabelsOnBeamer: true,
+    isWildcard: true,
+  };
+
+  const players = [
+    makePlayer('p1', 'ActiefFout', { eliminated: false, eliminatedBeforeRound: false, selectedColors: ['red'], currentAnswer: 'red' }),
+    makePlayer('p2', 'AfvallerGoed', { eliminated: true, eliminatedBeforeRound: true, eliminatedAtQuestion: 0, selectedColors: ['blue'], currentAnswer: 'blue' }),
+    makePlayer('p3', 'AfvallerFout', { eliminated: true, eliminatedBeforeRound: true, eliminatedAtQuestion: 0, selectedColors: ['red'], currentAnswer: 'red' }),
+  ];
+
+  const res = evaluateRoundElimination(players, {
+    question,
+    questionIndex: 1,
+    effectiveCorrectColors: ['blue'],
+    effectiveTargetHex: null,
+    effectiveMinMatchPercent: 75,
+    effectiveTargetNumber: null,
+    isWildcardRound: true,
+  });
+
+  // Active player stays safe even with wrong answer
+  assert.equal(res.updatedPlayers[0].eliminated, false);
+  // Eliminated player who answered right revives
+  assert.equal(res.updatedPlayers[1].eliminated, false);
+  assert.equal(res.updatedPlayers[1].revivedByWildcard, true);
+  assert.equal(res.updatedPlayers[1].eliminatedAtQuestion, null);
+  // Eliminated player who answered wrong remains eliminated
+  assert.equal(res.updatedPlayers[2].eliminated, true);
+  assert.equal(res.evaluation.isWildcardRound, true);
+  assert.equal(res.evaluation.wildcardRevivedCount, 1);
+  assert.equal(res.evaluation.survivorsCount, 2);
+});
+
+test('pickWildcardLotteryWinners picks only from eliminated players deterministically with custom rng', () => {
+  const players = [
+    makePlayer('a', 'Alive', { eliminated: false }),
+    makePlayer('b', 'Elim1', { eliminated: true }),
+    makePlayer('c', 'Elim2', { eliminated: true }),
+  ];
+  const pickedZero = pickWildcardLotteryWinners(players, 1, () => 0);
+  assert.deepEqual(pickedZero, ['c']);
+  const pickedHigh = pickWildcardLotteryWinners(players, 1, () => 0.99);
+  assert.deepEqual(pickedHigh, ['b']);
+  const pickedAll = pickWildcardLotteryWinners(players, 5, () => 0.5);
+  assert.equal(pickedAll.length, 2);
+  assert.ok(!pickedAll.includes('a'));
+});
+

@@ -168,6 +168,7 @@ export interface QuizQuestion {
   showLabelsOnBeamer: boolean;
   colorMix?: ColorMixConfig;
   estimation?: EstimationConfig;
+  isWildcard?: boolean;
 }
 
 export type AutoEstimationTriggerMode = 'fixed' | 'variable' | 'end_if_multiple' | 'off';
@@ -208,6 +209,7 @@ export interface PlayerState {
   mixedHex: string | null;
   estimateValue: number | null;
   lastMatchScore: number | null; // % match for colormix or absolute diff for estimation
+  revivedByWildcard?: boolean;
   answeredAt: number | null;
   seed: number;
 }
@@ -230,6 +232,8 @@ export interface RoundEvaluation {
   survivorsCount: number;
   newlyEliminatedCount: number;
   totalEliminatedCount: number;
+  isWildcardRound?: boolean;
+  wildcardRevivedCount?: number;
   breakdown: ColorBreakdown;
 }
 
@@ -242,6 +246,8 @@ export interface RoomSnapshot {
   autoEstimationReady: boolean;
   sessionEstimationThreshold: number | null;
   answersLocked: boolean;
+  wildcardActive: boolean;
+  lastWildcardRevivedIds: string[];
   liveCorrectColors: PillarColorId[] | null;
   effectiveCorrectColors: PillarColorId[];
   liveTargetHex: string | null;

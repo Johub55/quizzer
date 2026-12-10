@@ -1,6 +1,9 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowRight, Clapperboard, MonitorPlay } from 'lucide-react';
+import { ArrowRight, Check, Clapperboard, Copy, MonitorPlay, QrCode } from 'lucide-react';
+import { checkFirebaseRoomExists } from '../services/firebaseRoomService';
+import { GITHUB_PAGES_DISPLAY, buildGithubJoinUrl } from '../shared/links';
 import type { Quiz } from '../shared/types';
+import { JoinQrCard } from './JoinQrCard';
 
 interface JoinScreenProps {
   initialRoomCode?: string;
@@ -23,6 +26,24 @@ export function JoinScreen({
   const [playerName, setPlayerName] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+
+  const shareUrl = buildGithubJoinUrl(
+    roomCode.trim().toUpperCase() || undefined,
+    typeof window !== 'undefined' ? window.location.origin : '',
+    typeof window !== 'undefined' ? window.location.search : ''
+  );
+
+  const handleCopyShareUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedUrl(true);
+      setTimeout(() => setCopiedUrl(false), 1800);
+    } catch {
+      // Ignore clipboard failures
+    }
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -41,15 +62,13 @@ export function JoinScreen({
     setLocalError(null);
     setChecking(true);
     try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(cleanCode)}`);
-      if (!res.ok) {
+      const exists = await checkFirebaseRoomExists(cleanCode);
+      if (!exists) {
         setLocalError(`Groepscode "${cleanCode}" is nog niet actief. Vraag je docent om de code.`);
-        setChecking(false);
         return;
       }
       onJoinRoom(cleanCode, cleanName);
     } catch {
-      // Fallback to WebSocket join check
       onJoinRoom(cleanCode, cleanName);
     } finally {
       setChecking(false);
@@ -131,6 +150,49 @@ export function JoinScreen({
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </button>
           </form>
+
+          <div className="mt-6 pt-5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-slate-600">
+              Website voor de klas:{' '}
+              <span className="font-mono font-semibold text-slate-900">{GITHUB_PAGES_DISPLAY}</span>
+            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyShareUrl}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                {copiedUrl ? (
+                  <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{copiedUrl ? 'Link gekopieerd' : 'Kopieer klaslink'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowQr((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                  showQr
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{showQr ? 'Verberg QR' : 'QR-code'}</span>
+              </button>
+            </div>
+          </div>
+
+          {showQr && (
+            <div className="mt-4 flex flex-wrap items-center gap-4 rounded-2xl bg-slate-50 border border-slate-200 p-4">
+              <JoinQrCard url={shareUrl} size={120} />
+              <div className="text-xs text-slate-600 space-y-1 max-w-xs">
+                <p className="font-semibold text-slate-900">Scan om direct te openen</p>
+                <p className="font-mono text-[11px] break-all text-slate-500">{shareUrl}</p>
+              </div>
+            </div>
+          )}
         </section>
 
         {/* Right: Teacher / Presenter Studio Panel */}

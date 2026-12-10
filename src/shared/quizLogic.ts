@@ -166,6 +166,22 @@ export interface EvaluateRoundOptions {
   effectiveTargetHex: string | null;
   effectiveMinMatchPercent: number;
   effectiveTargetNumber: number | null;
+  isWildcardRound?: boolean;
+}
+
+export function pickWildcardLotteryWinners(
+  players: readonly PlayerState[],
+  count = 1,
+  randomFn: () => number = Math.random
+): string[] {
+  const pool = players.filter((p) => p.eliminated);
+  if (pool.length === 0 || count <= 0) return [];
+  const shuffled = [...pool];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(randomFn() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled.slice(0, Math.min(count, shuffled.length)).map((p) => p.id);
 }
 
 export function evaluateRoundElimination(
@@ -190,6 +206,7 @@ export function evaluateRoundElimination(
         effectiveTargetHex: null,
         effectiveMinMatchPercent: 75,
         effectiveTargetNumber: null,
+        isWildcardRound: false,
       }
     : (optionsOrColors as EvaluateRoundOptions);
 
@@ -200,13 +217,16 @@ export function evaluateRoundElimination(
     effectiveTargetHex,
     effectiveMinMatchPercent,
     effectiveTargetNumber,
+    isWildcardRound = Boolean(question.isWildcard),
   } = opts;
 
   const qType = question.questionType || 'choice';
   const breakdown = countAnswersByColor(players);
 
-  // For colormix top_n or estimation, pre-compute rankings across eligible players
-  const eligiblePlayers = players.filter((p) => !p.eliminatedBeforeRound);
+  // Wildcard round lets previously eliminated players play to return while active players stay safe
+  const eligiblePlayers = isWildcardRound
+    ? players.filter((p) => p.eliminatedBeforeRound)
+    : players.filter((p) => !p.eliminatedBeforeRound);
 
   let passingPlayerIds = new Set<string>();
   const scoreByPlayerId = new Map<string, number | null>();
@@ -282,19 +302,50 @@ export function evaluateRoundElimination(
   let survivorsCount = 0;
   let newlyEliminatedCount = 0;
   let totalEliminatedCount = 0;
+  let wildcardRevivedCount = 0;
 
   const updatedPlayers: PlayerState[] = players.map((player) => {
+    const score = scoreByPlayerId.has(player.id)
+      ? scoreByPlayerId.get(player.id) ?? null
+      : null;
+
+    if (isWildcardRound) {
+      if (!player.eliminatedBeforeRound) {
+        survivorsCount += 1;
+        return {
+          ...player,
+          eliminated: false,
+          revivedByWildcard: false,
+        };
+      }
+      if (passingPlayerIds.has(player.id)) {
+        survivorsCount += 1;
+        wildcardRevivedCount += 1;
+        return {
+          ...player,
+          eliminated: false,
+          eliminatedAtQuestion: null,
+          lastMatchScore: score,
+          revivedByWildcard: true,
+        };
+      }
+      totalEliminatedCount += 1;
+      return {
+        ...player,
+        eliminated: true,
+        lastMatchScore: score,
+        revivedByWildcard: false,
+      };
+    }
+
     if (player.eliminatedBeforeRound) {
       totalEliminatedCount += 1;
       return {
         ...player,
         eliminated: true,
+        revivedByWildcard: false,
       };
     }
-
-    const score = scoreByPlayerId.has(player.id)
-      ? scoreByPlayerId.get(player.id) ?? null
-      : null;
 
     if (passingPlayerIds.has(player.id)) {
       survivorsCount += 1;
@@ -303,6 +354,7 @@ export function evaluateRoundElimination(
         eliminated: false,
         eliminatedAtQuestion: null,
         lastMatchScore: score,
+        revivedByWildcard: false,
       };
     } else {
       newlyEliminatedCount += 1;
@@ -312,6 +364,7 @@ export function evaluateRoundElimination(
         eliminated: true,
         eliminatedAtQuestion: questionIndex,
         lastMatchScore: score,
+        revivedByWildcard: false,
       };
     }
   });
@@ -327,6 +380,8 @@ export function evaluateRoundElimination(
       survivorsCount,
       newlyEliminatedCount,
       totalEliminatedCount,
+      isWildcardRound,
+      wildcardRevivedCount,
       breakdown,
     },
   };

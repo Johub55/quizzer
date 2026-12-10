@@ -1,0 +1,376 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared Hardened Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 8 && code.matches('^[A-Z0-9]+$');
+    }
+
+    function isValidPhase(phase) {
+      return phase in ['LOBBY', 'QUESTION', 'MAP_CIRCLES', 'REVEAL_RESULT', 'PODIUM'];
+    }
+
+    function isOptionalString(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isOptionalNumber(val) {
+      return val == null || (val is int || val is float);
+    }
+
+    function isValidStringList(listVal, maxItems, maxItemLen) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= maxItemLen));
+    }
+
+    // Host secret rotation verification via private/host (which has allow read: if false)
+    function hasRotatedHostSecret(roomCode) {
+      let currentPrivate = get(/databases/$(database)/documents/rooms/$(roomCode)/private/host).data;
+      let nextPrivate = getAfter(/databases/$(database)/documents/rooms/$(roomCode)/private/host).data;
+      return nextPrivate.prevSecret == currentPrivate.secret
+        && nextPrivate.secret != currentPrivate.secret
+        && nextPrivate.updatedAt == request.time;
+    }
+
+    function parentRoom(roomCode) {
+      return get(/databases/$(database)/documents/rooms/$(roomCode)).data;
+    }
+
+    function isHostAuthorizedForRoom(roomCode) {
+      return (parentRoom(roomCode).ownerId != null && isSignedIn() && request.auth.uid == parentRoom(roomCode).ownerId)
+        || hasRotatedHostSecret(roomCode);
+    }
+
+    // Validation Blueprint: Quiz
+    function isValidQuizShape(data, quizId) {
+      return data.keys().hasAll([
+          'id', 'title', 'ownerId', 'isPublic', 'autoEstimation', 'questions', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'title', 'description', 'ownerId', 'isPublic', 'autoEstimation', 'questions', 'createdAt', 'updatedAt'
+        ])
+        && data.id == quizId
+        && isValidId(data.id)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.isPublic is bool
+        && data.autoEstimation is map
+        && data.questions is list && data.questions.size() >= 1 && data.questions.size() <= 50
+        && data.questions[0] is map;
+    }
+
+    function isValidQuizCreate(data, quizId) {
+      return isValidQuizShape(data, quizId)
+        && data.ownerId == request.auth.uid
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidQuizUpdate(data, prev, quizId) {
+      return isValidQuizShape(data, quizId)
+        && data.ownerId == prev.ownerId
+        && data.createdAt == prev.createdAt
+        && data.updatedAt == request.time;
+    }
+
+    // Validation Blueprint: Room
+    function isValidRoomShape(data, roomCode) {
+      return data.keys().hasAll([
+          'roomCode',
+          'quiz',
+          'phase',
+          'currentQuestionIndex',
+          'isAutoEstimationActive',
+          'alreadyRanAutoEstimation',
+          'autoEstimationReady',
+          'answersLocked',
+          'wildcardActive',
+          'lastWildcardRevivedIds',
+          'mediaPlayback',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode',
+          'ownerId',
+          'quiz',
+          'phase',
+          'currentQuestionIndex',
+          'isAutoEstimationActive',
+          'alreadyRanAutoEstimation',
+          'autoEstimationReady',
+          'sessionEstimationThreshold',
+          'answersLocked',
+          'wildcardActive',
+          'lastWildcardRevivedIds',
+          'liveCorrectColors',
+          'liveTargetHex',
+          'liveMinMatchPercent',
+          'liveTargetNumber',
+          'mediaPlayback',
+          'roundSummary',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.roomCode == roomCode
+        && (!('ownerId' in data) || isOptionalString(data.ownerId, 128))
+        && data.quiz is map
+        && data.quiz.questions is list && data.quiz.questions.size() >= 1 && data.quiz.questions.size() <= 50
+        && isValidPhase(data.phase)
+        && data.currentQuestionIndex is int && data.currentQuestionIndex >= 0 && data.currentQuestionIndex <= 50
+        && data.isAutoEstimationActive is bool
+        && data.alreadyRanAutoEstimation is bool
+        && data.autoEstimationReady is bool
+        && (!('sessionEstimationThreshold' in data) || isOptionalNumber(data.sessionEstimationThreshold))
+        && data.answersLocked is bool
+        && data.wildcardActive is bool
+        && isValidStringList(data.lastWildcardRevivedIds, 100, 128)
+        && (!('liveCorrectColors' in data) || data.liveCorrectColors == null || isValidStringList(data.liveCorrectColors, 8, 16))
+        && (!('liveTargetHex' in data) || isOptionalString(data.liveTargetHex, 16))
+        && (!('liveMinMatchPercent' in data) || isOptionalNumber(data.liveMinMatchPercent))
+        && (!('liveTargetNumber' in data) || isOptionalNumber(data.liveTargetNumber))
+        && data.mediaPlayback is map
+        && (!('roundSummary' in data) || data.roundSummary == null || data.roundSummary is map);
+    }
+
+    function isValidRoomCreate(data, roomCode) {
+      return isValidRoomShape(data, roomCode)
+        && data.phase == 'LOBBY'
+        && data.currentQuestionIndex == 0
+        && data.wildcardActive == false
+        && data.lastWildcardRevivedIds.size() == 0
+        && (!('ownerId' in data) || data.ownerId == null || (isSignedIn() && data.ownerId == request.auth.uid))
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/rooms/$(roomCode)/private/host);
+    }
+
+    function isValidRoomUpdate(data, prev, roomCode) {
+      return isValidRoomShape(data, roomCode)
+        && data.roomCode == prev.roomCode
+        && data.createdAt == prev.createdAt
+        && data.updatedAt == request.time
+        && (!('ownerId' in prev) || prev.ownerId == null || data.ownerId == prev.ownerId);
+    }
+
+    // Validation Blueprint: RoomPlayer
+    function isValidPlayerShape(data, playerId) {
+      return data.keys().hasAll([
+          'id',
+          'name',
+          'joinedAt',
+          'selectedColors',
+          'eliminated',
+          'eliminatedBeforeRound',
+          'revivedByWildcard',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'name',
+          'joinedAt',
+          'currentAnswer',
+          'selectedColors',
+          'mixedHex',
+          'estimateValue',
+          'eliminated',
+          'eliminatedBeforeRound',
+          'eliminatedAtQuestion',
+          'lastMatchScore',
+          'revivedByWildcard',
+          'updatedAt'
+        ])
+        && data.id == playerId
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 28
+        && (data.joinedAt is int || data.joinedAt is float)
+        && (!('currentAnswer' in data) || isOptionalString(data.currentAnswer, 16))
+        && isValidStringList(data.selectedColors, 8, 16)
+        && (!('mixedHex' in data) || isOptionalString(data.mixedHex, 16))
+        && (!('estimateValue' in data) || isOptionalNumber(data.estimateValue))
+        && data.eliminated is bool
+        && data.eliminatedBeforeRound is bool
+        && (!('eliminatedAtQuestion' in data) || isOptionalNumber(data.eliminatedAtQuestion))
+        && (!('lastMatchScore' in data) || isOptionalNumber(data.lastMatchScore))
+        && data.revivedByWildcard is bool;
+    }
+
+    function isValidPlayerCreate(data, playerId) {
+      return isValidPlayerShape(data, playerId)
+        && data.eliminated == false
+        && data.eliminatedBeforeRound == false
+        && data.revivedByWildcard == false
+        && data.selectedColors.size() == 0
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPlayerUpdate(data, prev, playerId) {
+      return isValidPlayerShape(data, playerId)
+        && data.id == prev.id
+        && data.joinedAt == prev.joinedAt
+        && data.updatedAt == request.time;
+    }
+
+    // Startup connectivity test probe
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Quizzes Collection
+    match /quizzes/{quizId} {
+      allow get: if isValidId(quizId)
+        && (existing().isPublic == true || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if resource.data.isPublic == true
+        || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isSignedIn() && isVerifiedUser() && isValidId(quizId)
+        && isValidQuizCreate(incoming(), quizId);
+      allow update: if isSignedIn() && isVerifiedUser() && isValidId(quizId)
+        && existing().ownerId == request.auth.uid
+        && isValidQuizUpdate(incoming(), existing(), quizId)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'isPublic', 'autoEstimation', 'questions', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isVerifiedUser() && isValidId(quizId)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // Live Classroom Rooms
+    match /rooms/{roomCode} {
+      allow get: if isValidRoomCode(roomCode);
+      allow list: if false;
+      allow create: if isValidRoomCode(roomCode) && isValidRoomCreate(incoming(), roomCode);
+      allow update: if isValidRoomCode(roomCode)
+        && isValidRoomUpdate(incoming(), existing(), roomCode)
+        && (
+          (existing().ownerId != null && isSignedIn() && request.auth.uid == existing().ownerId)
+          || hasRotatedHostSecret(roomCode)
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'quiz',
+          'phase',
+          'currentQuestionIndex',
+          'isAutoEstimationActive',
+          'alreadyRanAutoEstimation',
+          'autoEstimationReady',
+          'sessionEstimationThreshold',
+          'answersLocked',
+          'wildcardActive',
+          'lastWildcardRevivedIds',
+          'liveCorrectColors',
+          'liveTargetHex',
+          'liveMinMatchPercent',
+          'liveTargetNumber',
+          'mediaPlayback',
+          'roundSummary',
+          'updatedAt'
+        ]);
+      allow delete: if isValidRoomCode(roomCode)
+        && existing().ownerId != null
+        && isSignedIn()
+        && request.auth.uid == existing().ownerId;
+
+      // Private rotating host capability secret (never readable from client SDK)
+      match /private/{docId} {
+        allow read: if false;
+        allow create: if docId == 'host'
+          && isValidRoomCode(roomCode)
+          && incoming().keys().hasAll(['secret', 'updatedAt'])
+          && incoming().keys().hasOnly(['secret', 'prevSecret', 'updatedAt'])
+          && incoming().secret is string
+          && incoming().secret.size() >= 16
+          && incoming().secret.size() <= 128
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/rooms/$(roomCode));
+        allow update: if docId == 'host'
+          && isValidRoomCode(roomCode)
+          && incoming().keys().hasAll(['secret', 'prevSecret', 'updatedAt'])
+          && incoming().keys().hasOnly(['secret', 'prevSecret', 'updatedAt'])
+          && incoming().secret is string
+          && incoming().secret.size() >= 16
+          && incoming().secret.size() <= 128
+          && incoming().prevSecret == existing().secret
+          && incoming().secret != existing().secret
+          && incoming().updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      // Room Players Subcollection (Master Gate checks parent room existence)
+      match /players/{playerId} {
+        allow get: if isValidRoomCode(roomCode) && isValidId(playerId)
+          && exists(/databases/$(database)/documents/rooms/$(roomCode));
+        allow list: if isValidRoomCode(roomCode)
+          && exists(/databases/$(database)/documents/rooms/$(roomCode));
+        allow create: if isValidRoomCode(roomCode) && isValidId(playerId)
+          && exists(/databases/$(database)/documents/rooms/$(roomCode))
+          && isValidPlayerCreate(incoming(), playerId);
+        allow update: if isValidRoomCode(roomCode) && isValidId(playerId)
+          && exists(/databases/$(database)/documents/rooms/$(roomCode))
+          && isValidPlayerUpdate(incoming(), existing(), playerId)
+          && (
+            // Tier 1: Host controlling elimination, wildcard revival, or resetting round inputs
+            (
+              isHostAuthorizedForRoom(roomCode)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'currentAnswer',
+                'selectedColors',
+                'mixedHex',
+                'estimateValue',
+                'eliminated',
+                'eliminatedBeforeRound',
+                'eliminatedAtQuestion',
+                'lastMatchScore',
+                'revivedByWildcard',
+                'updatedAt'
+              ])
+            )
+            ||
+            // Tier 2: Student updating only their own live answer when room is open
+            (
+              incoming().name == existing().name
+              && incoming().eliminated == existing().eliminated
+              && incoming().eliminatedBeforeRound == existing().eliminatedBeforeRound
+              && incoming().revivedByWildcard == existing().revivedByWildcard
+              && parentRoom(roomCode).answersLocked == false
+              && (!existing().eliminated || parentRoom(roomCode).wildcardActive == true)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'currentAnswer',
+                'selectedColors',
+                'mixedHex',
+                'estimateValue',
+                'updatedAt'
+              ])
+            )
+          );
+        allow delete: if false;
+      }
+    }
+  }
+}

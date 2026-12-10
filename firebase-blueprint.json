@@ -1,0 +1,239 @@
+{
+  "entities": {
+    "Quiz": {
+      "title": "Quiz",
+      "description": "A programmed classroom quiz with questions, media links, color-mix/estimation configs, and automatic finale settings.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "autoEstimation": {
+          "type": "object"
+        },
+        "questions": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "title", "ownerId", "isPublic", "autoEstimation", "questions", "createdAt", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "A live classroom quiz session identified by a short roomCode.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 8,
+          "pattern": "^[A-Z0-9]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "quiz": {
+          "type": "object"
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["LOBBY", "QUESTION", "MAP_CIRCLES", "REVEAL_RESULT", "PODIUM"]
+        },
+        "currentQuestionIndex": {
+          "type": "number"
+        },
+        "isAutoEstimationActive": {
+          "type": "boolean"
+        },
+        "alreadyRanAutoEstimation": {
+          "type": "boolean"
+        },
+        "autoEstimationReady": {
+          "type": "boolean"
+        },
+        "sessionEstimationThreshold": {
+          "type": "number"
+        },
+        "answersLocked": {
+          "type": "boolean"
+        },
+        "wildcardActive": {
+          "type": "boolean"
+        },
+        "lastWildcardRevivedIds": {
+          "type": "array"
+        },
+        "liveCorrectColors": {
+          "type": "array"
+        },
+        "liveTargetHex": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "liveMinMatchPercent": {
+          "type": "number"
+        },
+        "liveTargetNumber": {
+          "type": "number"
+        },
+        "mediaPlayback": {
+          "type": "object"
+        },
+        "roundSummary": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomCode",
+        "quiz",
+        "phase",
+        "currentQuestionIndex",
+        "isAutoEstimationActive",
+        "alreadyRanAutoEstimation",
+        "autoEstimationReady",
+        "answersLocked",
+        "wildcardActive",
+        "lastWildcardRevivedIds",
+        "mediaPlayback",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RoomHostSecret": {
+      "title": "RoomHostSecret",
+      "description": "Write-only rotating host capability secret stored separately from the readable room document.",
+      "type": "object",
+      "properties": {
+        "secret": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 128
+        },
+        "prevSecret": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["secret", "updatedAt"]
+    },
+    "RoomPlayer": {
+      "title": "RoomPlayer",
+      "description": "A participant in a live quiz room holding their current pillar answer, mixed hex, estimate, and elimination status.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 28
+        },
+        "joinedAt": {
+          "type": "number"
+        },
+        "currentAnswer": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "selectedColors": {
+          "type": "array"
+        },
+        "mixedHex": {
+          "type": "string",
+          "maxLength": 16
+        },
+        "estimateValue": {
+          "type": "number"
+        },
+        "eliminated": {
+          "type": "boolean"
+        },
+        "eliminatedBeforeRound": {
+          "type": "boolean"
+        },
+        "eliminatedAtQuestion": {
+          "type": "number"
+        },
+        "lastMatchScore": {
+          "type": "number"
+        },
+        "revivedByWildcard": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "joinedAt",
+        "selectedColors",
+        "eliminated",
+        "eliminatedBeforeRound",
+        "revivedByWildcard",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/quizzes/{quizId}": {
+      "schema": { "$ref": "#/entities/Quiz" },
+      "description": "Cloud-saved quizzes owned by signed-in teachers or shared publicly."
+    },
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Live classroom quiz room documents keyed by 4-character roomCode."
+    },
+    "/rooms/{roomCode}/private/{docId}": {
+      "schema": { "$ref": "#/entities/RoomHostSecret" },
+      "description": "Unreadable private host secret doc used for atomic one-time secret rotation."
+    },
+    "/rooms/{roomCode}/players/{playerId}": {
+      "schema": { "$ref": "#/entities/RoomPlayer" },
+      "description": "Real-time participant pillar states scoped under a live quiz room."
+    }
+  }
+}

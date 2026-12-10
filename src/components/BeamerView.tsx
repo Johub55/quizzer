@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCircle2, Film, Palette, Ruler, Trophy, Users } from 'lucide-react';
-import { useQuizSocket } from '../hooks/useQuizSocket';
+import { CheckCircle2, Film, Palette, Ruler, Sparkles, Trophy, Users } from 'lucide-react';
+import { subscribeToFirebaseRoom } from '../services/firebaseRoomService';
 import { isColorLight } from '../shared/colorMix';
+import { GITHUB_PAGES_DISPLAY, buildGithubJoinUrl } from '../shared/links';
 import { countAnswersByColor, parseMediaUrl } from '../shared/quizLogic';
 import { PILLAR_COLOR_META, type PillarColorId, type RoomSnapshot } from '../shared/types';
 import { CircleMapStage } from './CircleMapStage';
 import { ColorShapeIcon } from './ColorShapeIcon';
+import { JoinQrCard } from './JoinQrCard';
 
 interface BeamerViewProps {
   roomCode: string;
@@ -20,27 +22,33 @@ export function BeamerView({ roomCode, previewSnapshot }: BeamerViewProps) {
 }
 
 function LiveBeamerView({ roomCode }: { roomCode: string }) {
+  const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
+  const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected'>('connecting');
   const [notFoundMessage, setNotFoundMessage] = useState<string | null>(null);
 
-  const { snapshot, status, send } = useQuizSocket({
-    onMessage: (msg) => {
-      if (msg.type === 'room:not_found') {
-        setNotFoundMessage(
-          typeof msg.message === 'string'
-            ? msg.message
-            : `Presentatiekamer ${roomCode} is niet actief.`
-        );
-      }
-    },
-    onReconnect: (sendFn) => {
-      sendFn({ type: 'beamer:subscribe', roomCode });
-    },
-  });
-
   useEffect(() => {
+    setSnapshot(null);
     setNotFoundMessage(null);
-    send({ type: 'beamer:subscribe', roomCode });
-  }, [roomCode, send]);
+    setStatus('connecting');
+
+    return subscribeToFirebaseRoom({
+      roomCode,
+      role: 'beamer',
+      onSnapshot: (next) => {
+        setSnapshot(next);
+        setStatus('connected');
+        setNotFoundMessage(null);
+      },
+      onNotFound: () => {
+        setSnapshot(null);
+        setStatus('disconnected');
+        setNotFoundMessage(`Presentatiekamer ${roomCode} is niet actief.`);
+      },
+      onError: () => {
+        setStatus('disconnected');
+      },
+    });
+  }, [roomCode]);
 
   if (notFoundMessage) {
     return (
@@ -50,7 +58,7 @@ function LiveBeamerView({ roomCode }: { roomCode: string }) {
           <h1 className="font-display text-3xl font-bold mt-2">Kamer niet gevonden</h1>
           <p className="text-slate-300 mt-3">{notFoundMessage}</p>
           <a
-            href="/"
+            href="./"
             className="inline-flex items-center justify-center mt-6 px-5 py-2.5 rounded-lg bg-white text-slate-900 font-semibold text-sm hover:bg-slate-200 transition-colors"
           >
             Terug naar startpagina
@@ -114,6 +122,9 @@ function BeamerStage({
 
   const activePlayers = snapshot.players.filter((p) => !p.eliminated);
   const eliminatedPlayers = snapshot.players.filter((p) => p.eliminated);
+  const revivedPlayers = snapshot.players.filter((p) =>
+    snapshot.lastWildcardRevivedIds.includes(p.id)
+  );
   const breakdown = countAnswersByColor(snapshot.players);
   const roundEligibleCount = snapshot.players.filter((p) => !p.eliminatedBeforeRound).length;
   const answeredCount = snapshot.players.filter(
@@ -156,6 +167,15 @@ function BeamerStage({
                   ? 'Finale-benadering'
                   : `Vraag ${snapshot.currentQuestionIndex + 1} / ${snapshot.quiz.questions.length}`}
           </span>
+          {snapshot.wildcardActive && snapshot.phase !== 'LOBBY' && snapshot.phase !== 'PODIUM' && (
+            <span
+              data-testid="beamer-wildcard-badge"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 text-xs font-bold whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Wildcard-ronde</span>
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-6 text-sm text-slate-300 font-mono tabular-nums shrink-0">
@@ -180,6 +200,20 @@ function BeamerStage({
 
       {/* Main Stage */}
       <main className="flex-1 flex flex-col justify-center py-6 lg:py-8 max-w-6xl w-full mx-auto">
+        {revivedPlayers.length > 0 && (
+          <div
+            data-testid="beamer-wildcard-revived-banner"
+            className="mb-5 rounded-2xl bg-emerald-500/20 border border-emerald-400/50 px-5 py-3 flex items-center justify-center gap-2.5 text-emerald-200 text-sm sm:text-base font-semibold"
+          >
+            <Sparkles className="w-5 h-5 text-amber-300 shrink-0" aria-hidden="true" />
+            <span>
+              Terug in het spel via Wildcard:{' '}
+              <strong className="text-white">
+                {revivedPlayers.map((p) => p.name).join(', ')}
+              </strong>
+            </span>
+          </div>
+        )}
         {snapshot.phase === 'LOBBY' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
             <div className="lg:col-span-5 space-y-5">
@@ -189,18 +223,31 @@ function BeamerStage({
               <h1 className="font-display text-4xl lg:text-5xl font-extrabold tracking-tight text-balance">
                 Voer de groepscode in
               </h1>
-              <div className="inline-block rounded-2xl bg-slate-900 border border-slate-700 px-8 py-5">
-                <p className="text-xs text-slate-400 font-mono">Groepscode</p>
-                <p
-                  data-testid="beamer-room-code"
-                  className="font-mono text-6xl lg:text-7xl font-bold tracking-[0.18em] text-amber-300 mt-1 tabular-nums"
-                >
-                  {snapshot.roomCode}
-                </p>
+              <div className="flex flex-wrap items-center gap-4">
+                <div className="inline-block rounded-2xl bg-slate-900 border border-slate-700 px-7 py-5">
+                  <p className="text-xs text-slate-400 font-mono">Groepscode</p>
+                  <p
+                    data-testid="beamer-room-code"
+                    className="font-mono text-5xl lg:text-6xl font-bold tracking-[0.18em] text-amber-300 mt-1 tabular-nums"
+                  >
+                    {snapshot.roomCode}
+                  </p>
+                </div>
+                <JoinQrCard
+                  url={buildGithubJoinUrl(
+                    snapshot.roomCode,
+                    window.location.origin,
+                    window.location.search
+                  )}
+                  size={isPreview ? 104 : 136}
+                  label="Scan om mee te doen"
+                  dark
+                />
               </div>
               <p className="text-slate-300 text-base leading-relaxed">
-                Ga naar <span className="font-mono text-white">{window.location.origin}</span> en kies
-                een naam. Je scherm wordt jouw lichtpaaltje.
+                Scan de QR-code of ga naar{' '}
+                <span className="font-mono text-white font-semibold">{GITHUB_PAGES_DISPLAY}</span>{' '}
+                en kies een naam. Je scherm wordt jouw lichtpaaltje.
               </p>
             </div>
 

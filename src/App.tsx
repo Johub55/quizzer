@@ -1,11 +1,72 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import { BeamerView } from './components/BeamerView';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { JoinScreen } from './components/JoinScreen';
 import { PlayerPillarView } from './components/PlayerPillarView';
 import { PresenterRegie } from './components/PresenterRegie';
 import { QuizEditor } from './components/QuizEditor';
-import { useQuizSocket } from './hooks/useQuizSocket';
-import type { PillarColorId, Quiz, RoomPhase } from './shared/types';
+import { SEED_QUIZZES } from './data/seedQuizzes';
+import {
+  signInWithGooglePopup,
+  signOutFirebase,
+  subscribeAuthState,
+} from './firebase';
+import {
+  createFirebaseRoom,
+  deleteCloudQuiz,
+  hostDrawWildcardLotteryFirestore,
+  hostOverrideEvaluationFirestore,
+  hostReviveAllFirestore,
+  hostSetPhaseFirestore,
+  hostStartAutoEstimationFirestore,
+  hostStartQuestionFirestore,
+  hostTogglePlayerEliminatedFirestore,
+  hostToggleWildcardRoundFirestore,
+  hostUpdateRoomFieldsFirestore,
+  joinFirebaseRoomAsPlayer,
+  loadCloudQuizzes,
+  saveCloudQuiz,
+  submitPlayerAnswerFirestore,
+  submitPlayerColorMixFirestore,
+  submitPlayerEstimateFirestore,
+  subscribeToFirebaseRoom,
+} from './services/firebaseRoomService';
+import type { PillarColorId, Quiz, RoomPhase, RoomSnapshot } from './shared/types';
+
+const LOCAL_QUIZZES_KEY = 'paaltjesquiz_local_quizzes_v1';
+
+function readLocalQuizzes(): Quiz[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_QUIZZES_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed as Quiz[];
+    }
+  } catch {
+    // Ignore storage failures
+  }
+  return structuredClone(SEED_QUIZZES);
+}
+
+function writeLocalQuizzes(list: Quiz[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_QUIZZES_KEY, JSON.stringify(list));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+function mergeQuizLists(localList: Quiz[], cloudList: Quiz[]): Quiz[] {
+  const map = new Map<string, Quiz>();
+  for (const q of localList) {
+    map.set(q.id, q);
+  }
+  for (const q of cloudList) {
+    map.set(q.id, q);
+  }
+  return Array.from(map.values());
+}
 
 type AppView = 'join' | 'editor' | 'regie' | 'player';
 
@@ -25,11 +86,15 @@ export default function App() {
   const urlMode = searchParams.get('mode');
   const urlRoom = (searchParams.get('room') || '').trim().toUpperCase();
 
-  if (urlMode === 'beamer' && urlRoom) {
-    return <BeamerView roomCode={urlRoom} />;
-  }
-
-  return <ClassroomApp initialRoomCode={urlRoom} initialMode={urlMode} />;
+  return (
+    <ErrorBoundary>
+      {urlMode === 'beamer' && urlRoom ? (
+        <BeamerView roomCode={urlRoom} />
+      ) : (
+        <ClassroomApp initialRoomCode={urlRoom} initialMode={urlMode} />
+      )}
+    </ErrorBoundary>
+  );
 }
 
 function ClassroomApp({
@@ -39,7 +104,8 @@ function ClassroomApp({
   initialRoomCode: string;
   initialMode: string | null;
 }) {
-  const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [user, setUser] = useState<User | null>(null);
+  const [quizzes, setQuizzes] = useState<Quiz[]>(() => readLocalQuizzes());
   const [loadingQuizzes, setLoadingQuizzes] = useState(true);
   const [view, setView] = useState<AppView>(() =>
     initialMode === 'editor' ? 'editor' : 'join'
@@ -47,113 +113,193 @@ function ClassroomApp({
 
   const [hostSession, setHostSession] = useState<StoredHostSession | null>(null);
   const [playerSession, setPlayerSession] = useState<StoredPlayerSession | null>(null);
+  const [snapshot, setSnapshot] = useState<RoomSnapshot | null>(null);
+  const [connectionStatus, setConnectionStatus] = useState<
+    'connecting' | 'connected' | 'disconnected'
+  >('connected');
   const [joinError, setJoinError] = useState<string | null>(null);
 
-  const hostSessionRef = useRef<StoredHostSession | null>(null);
-  hostSessionRef.current = hostSession;
-  const playerSessionRef = useRef<StoredPlayerSession | null>(null);
-  playerSessionRef.current = playerSession;
+  useEffect(() => {
+    return subscribeAuthState((nextUser) => {
+      setUser(nextUser);
+    });
+  }, []);
 
-  const { status, snapshot, setSnapshot, lastError, clearError, send } = useQuizSocket({
-    onMessage: (msg) => {
-      if (msg.type === 'room:created' && typeof msg.roomCode === 'string' && typeof msg.hostToken === 'string') {
-        const session = { roomCode: msg.roomCode, hostToken: msg.hostToken };
-        setHostSession(session);
-        setPlayerSession(null);
-        setView('regie');
-      } else if (msg.type === 'player:joined' && typeof msg.playerId === 'string') {
-        setPlayerSession((prev) => ({
-          roomCode: prev?.roomCode || (msg.snapshot as { roomCode: string }).roomCode,
-          playerId: msg.playerId as string,
-          name: prev?.name || 'Speler',
-        }));
-        setJoinError(null);
-        setView('player');
-      } else if (msg.type === 'room:not_found') {
-        setHostSession(null);
-        setPlayerSession(null);
-        setSnapshot(null);
-        setView('join');
-      } else if (msg.type === 'error' && typeof msg.message === 'string') {
-        setJoinError(msg.message);
-      }
-    },
-    onReconnect: (sendFn) => {
-      if (hostSessionRef.current) {
-        sendFn({
-          type: 'host:reconnect',
-          roomCode: hostSessionRef.current.roomCode,
-          hostToken: hostSessionRef.current.hostToken,
-        });
-      } else if (playerSessionRef.current) {
-        sendFn({
-          type: 'player:join',
-          roomCode: playerSessionRef.current.roomCode,
-          name: playerSessionRef.current.name,
-          playerId: playerSessionRef.current.playerId,
-        });
-      }
-    },
-  });
-
-  const loadQuizzes = useCallback(async () => {
+  const refreshQuizzes = useCallback(async (uid?: string | null) => {
+    const localList = readLocalQuizzes();
+    setQuizzes(localList);
     try {
-      const res = await fetch('/api/quizzes');
-      const data = await res.json();
-      if (Array.isArray(data.quizzes)) {
-        setQuizzes(data.quizzes);
+      const cloudList = await loadCloudQuizzes(uid);
+      if (cloudList.length > 0) {
+        setQuizzes(mergeQuizLists(localList, cloudList));
       }
-    } catch {
-      // ignore
     } finally {
       setLoadingQuizzes(false);
     }
   }, []);
 
   useEffect(() => {
-    loadQuizzes();
-  }, [loadQuizzes]);
+    void refreshQuizzes(user?.uid);
+  }, [refreshQuizzes, user?.uid]);
 
-  const handleSaveQuiz = async (quiz: Quiz): Promise<Quiz | null> => {
-    const exists = quizzes.some((q) => q.id === quiz.id);
-    const url = exists ? `/api/quizzes/${encodeURIComponent(quiz.id)}` : '/api/quizzes';
-    const method = exists ? 'PUT' : 'POST';
-    try {
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(quiz),
+  // Subscribe to active Firestore room whenever hostSession or playerSession is active
+  useEffect(() => {
+    if (hostSession) {
+      setConnectionStatus('connecting');
+      return subscribeToFirebaseRoom({
+        roomCode: hostSession.roomCode,
+        role: 'host',
+        onSnapshot: (next) => {
+          setSnapshot(next);
+          setConnectionStatus('connected');
+        },
+        onNotFound: () => {
+          setHostSession(null);
+          setSnapshot(null);
+          setConnectionStatus('disconnected');
+          setView('join');
+        },
+        onError: (msg) => {
+          setJoinError(msg);
+          setConnectionStatus('disconnected');
+        },
       });
-      if (!res.ok) return null;
-      const data = await res.json();
-      const saved = data.quiz as Quiz;
-      await loadQuizzes();
-      return saved;
-    } catch {
-      return null;
+    }
+
+    if (playerSession && playerSession.playerId) {
+      setConnectionStatus('connecting');
+      return subscribeToFirebaseRoom({
+        roomCode: playerSession.roomCode,
+        role: 'player',
+        playerId: playerSession.playerId,
+        onSnapshot: (next) => {
+          setSnapshot(next);
+          setConnectionStatus('connected');
+        },
+        onNotFound: () => {
+          setPlayerSession(null);
+          setSnapshot(null);
+          setConnectionStatus('disconnected');
+          setJoinError('Deze quizkamer bestaat niet meer.');
+          setView('join');
+        },
+        onError: (msg) => {
+          setJoinError(msg);
+          setConnectionStatus('disconnected');
+        },
+      });
+    }
+
+    setSnapshot(null);
+    return undefined;
+  }, [hostSession, playerSession]);
+
+  const handleSignInGoogle = async () => {
+    try {
+      await signInWithGooglePopup();
+    } catch (err) {
+      setJoinError(
+        err instanceof Error ? err.message : 'Google-login kon niet worden voltooid.'
+      );
     }
   };
 
-  const handleDeleteQuiz = async (id: string) => {
+  const handleSignOutGoogle = async () => {
     try {
-      await fetch(`/api/quizzes/${encodeURIComponent(id)}`, { method: 'DELETE' });
-      await loadQuizzes();
+      await signOutFirebase();
     } catch {
       // ignore
     }
   };
 
-  const handleStartQuizAsHost = (quizId: string) => {
-    clearError();
-    setJoinError(null);
-    send({ type: 'host:create_room', quizId });
+  const handleSaveQuiz = async (quiz: Quiz): Promise<Quiz | null> => {
+    const now = new Date().toISOString();
+    const normalized: Quiz = {
+      ...quiz,
+      updatedAt: now,
+      createdAt: quiz.createdAt || now,
+    };
+
+    const currentLocal = readLocalQuizzes();
+    const exists = currentLocal.some((q) => q.id === normalized.id);
+    const updatedLocal = exists
+      ? currentLocal.map((q) => (q.id === normalized.id ? normalized : q))
+      : [...currentLocal, normalized];
+    writeLocalQuizzes(updatedLocal);
+    setQuizzes((prev) => {
+      const inState = prev.some((q) => q.id === normalized.id);
+      return inState
+        ? prev.map((q) => (q.id === normalized.id ? normalized : q))
+        : [...prev, normalized];
+    });
+
+    if (user?.emailVerified) {
+      try {
+        const cloudSaved = await saveCloudQuiz(normalized);
+        if (cloudSaved) {
+          return cloudSaved;
+        }
+      } catch (err) {
+        setJoinError(
+          err instanceof Error ? err.message : 'Opslaan naar de cloud is mislukt.'
+        );
+      }
+    }
+
+    return normalized;
   };
 
-  const handleJoinRoom = (roomCode: string, playerName: string) => {
-    clearError();
+  const handleDeleteQuiz = async (id: string) => {
+    const currentLocal = readLocalQuizzes();
+    const updatedLocal = currentLocal.filter((q) => q.id !== id);
+    writeLocalQuizzes(updatedLocal);
+    setQuizzes((prev) => prev.filter((q) => q.id !== id));
+
+    if (user?.emailVerified) {
+      try {
+        await deleteCloudQuiz(id);
+      } catch {
+        // ignore if quiz was local-only
+      }
+    }
+  };
+
+  const handleStartQuizAsHost = async (quizId: string) => {
     setJoinError(null);
-    setPlayerSession({ roomCode, playerId: '', name: playerName });
-    send({ type: 'player:join', roomCode, name: playerName });
+    const chosen = quizzes.find((q) => q.id === quizId) || quizzes[0];
+    if (!chosen) {
+      setView('editor');
+      return;
+    }
+
+    try {
+      setConnectionStatus('connecting');
+      const created = await createFirebaseRoom(chosen);
+      setPlayerSession(null);
+      setHostSession(created);
+      setView('regie');
+    } catch (err) {
+      setConnectionStatus('disconnected');
+      setJoinError(
+        err instanceof Error ? err.message : 'Kon geen live kamer starten.'
+      );
+    }
+  };
+
+  const handleJoinRoom = async (roomCode: string, playerName: string) => {
+    setJoinError(null);
+    try {
+      setConnectionStatus('connecting');
+      const { playerId } = await joinFirebaseRoomAsPlayer(roomCode, playerName);
+      setHostSession(null);
+      setPlayerSession({ roomCode, playerId, name: playerName });
+      setView('player');
+    } catch (err) {
+      setConnectionStatus('disconnected');
+      setJoinError(
+        err instanceof Error ? err.message : 'Deelnemen aan deze groep is mislukt.'
+      );
+    }
   };
 
   const handleLeavePlayer = () => {
@@ -170,36 +316,28 @@ function ClassroomApp({
 
   if (view === 'player' && snapshot && playerSession) {
     const me = snapshot.players.find((p) => p.id === playerSession.playerId);
+    const currentQuestion = snapshot.quiz.questions[snapshot.currentQuestionIndex];
     if (me) {
       return (
         <PlayerPillarView
           snapshot={snapshot}
           player={me}
-          connectionStatus={status}
-          onAnswer={(color: PillarColorId) =>
-            send({
-              type: 'player:answer',
-              roomCode: snapshot.roomCode,
-              playerId: me.id,
-              color,
-            })
-          }
-          onColorMix={(mixedHex: string) =>
-            send({
-              type: 'player:colormix',
-              roomCode: snapshot.roomCode,
-              playerId: me.id,
-              mixedHex,
-            })
-          }
-          onEstimate={(estimateValue: number) =>
-            send({
-              type: 'player:estimate',
-              roomCode: snapshot.roomCode,
-              playerId: me.id,
-              estimateValue,
-            })
-          }
+          connectionStatus={connectionStatus}
+          onAnswer={(color: PillarColorId) => {
+            void submitPlayerAnswerFirestore(
+              snapshot.roomCode,
+              me.id,
+              me,
+              currentQuestion,
+              color
+            );
+          }}
+          onColorMix={(mixedHex: string) => {
+            void submitPlayerColorMixFirestore(snapshot.roomCode, me.id, mixedHex);
+          }}
+          onEstimate={(estimateValue: number) => {
+            void submitPlayerEstimateFirestore(snapshot.roomCode, me.id, estimateValue);
+          }}
           onLeave={handleLeavePlayer}
         />
       );
@@ -211,7 +349,7 @@ function ClassroomApp({
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
           <a
-            href="/"
+            href="./"
             onClick={(e) => {
               e.preventDefault();
               if (view !== 'regie') setView('join');
@@ -261,7 +399,7 @@ function ClassroomApp({
                   if (hostSession && snapshot) {
                     setView('regie');
                   } else if (quizzes[0]) {
-                    handleStartQuizAsHost(quizzes[0].id);
+                    void handleStartQuizAsHost(quizzes[0].id);
                   } else {
                     setView('editor');
                   }
@@ -310,109 +448,115 @@ function ClassroomApp({
       </div>
 
       <div className="flex-1">
-        {loadingQuizzes && view === 'join' ? (
+        {loadingQuizzes && view === 'join' && quizzes.length === 0 ? (
           <div className="max-w-6xl mx-auto px-6 py-16 text-slate-500 text-sm">
             Quizzen laden...
           </div>
         ) : view === 'editor' ? (
           <QuizEditor
             quizzes={quizzes}
+            user={user}
+            onSignInGoogle={() => void handleSignInGoogle()}
+            onSignOutGoogle={() => void handleSignOutGoogle()}
             onSaveQuiz={handleSaveQuiz}
             onDeleteQuiz={handleDeleteQuiz}
-            onStartLiveQuiz={handleStartQuizAsHost}
+            onStartLiveQuiz={(id) => void handleStartQuizAsHost(id)}
           />
         ) : view === 'regie' && snapshot && hostSession ? (
           <PresenterRegie
             snapshot={snapshot}
-            connectionStatus={status}
-            onStartQuestion={(questionIndex) =>
-              send({
-                type: 'host:start_question',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-                questionIndex,
-              })
-            }
-            onStartAutoEstimation={() =>
-              send({
-                type: 'host:start_auto_estimation',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-              })
-            }
-            onSetPhase={(phase: RoomPhase) =>
-              send({
-                type: 'host:set_phase',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-                phase,
-              })
-            }
-            onSetAnswersLocked={(locked) =>
-              send({
-                type: 'host:set_answers_locked',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-                locked,
-              })
-            }
-            onOverrideCorrect={(colors) =>
-              send({
-                type: 'host:override_correct',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-                colors,
-              })
-            }
-            onOverrideColorMix={(payload) =>
-              send({
-                type: 'host:override_colormix',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-                ...payload,
-              })
-            }
-            onOverrideTargetNumber={(targetNumber) =>
-              send({
-                type: 'host:override_target_number',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-                targetNumber,
-              })
-            }
-            onReviveAll={() =>
-              send({
-                type: 'host:revive_all',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-              })
-            }
-            onTogglePlayerEliminated={(playerId, eliminated) =>
-              send({
-                type: 'host:toggle_player_eliminated',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
+            connectionStatus={connectionStatus}
+            onStartQuestion={(questionIndex) => {
+              void hostStartQuestionFirestore(hostSession.roomCode, snapshot, questionIndex);
+            }}
+            onStartAutoEstimation={() => {
+              void hostStartAutoEstimationFirestore(hostSession.roomCode, snapshot);
+            }}
+            onSetPhase={(phase: RoomPhase) => {
+              void hostSetPhaseFirestore(hostSession.roomCode, snapshot, phase);
+            }}
+            onSetAnswersLocked={(locked) => {
+              void hostUpdateRoomFieldsFirestore(hostSession.roomCode, {
+                answersLocked: locked,
+              });
+            }}
+            onToggleWildcardRound={(active) => {
+              void hostToggleWildcardRoundFirestore(hostSession.roomCode, active);
+            }}
+            onDrawWildcardLottery={(count) => {
+              void hostDrawWildcardLotteryFirestore(hostSession.roomCode, snapshot, count);
+            }}
+            onOverrideCorrect={(colors) => {
+              const currentQ = snapshot.quiz.questions[snapshot.currentQuestionIndex];
+              const effectiveColors =
+                colors ?? (currentQ ? currentQ.correctColors : []);
+              void hostOverrideEvaluationFirestore(
+                hostSession.roomCode,
+                snapshot,
+                { liveCorrectColors: colors },
+                { effectiveCorrectColors: effectiveColors }
+              );
+            }}
+            onOverrideColorMix={(payload) => {
+              const currentQ = snapshot.quiz.questions[snapshot.currentQuestionIndex];
+              const patch: Record<string, unknown> = {};
+              if (payload.targetHex !== undefined) patch.liveTargetHex = payload.targetHex;
+              if (payload.minMatchPercent !== undefined) {
+                patch.liveMinMatchPercent = payload.minMatchPercent;
+              }
+              void hostOverrideEvaluationFirestore(
+                hostSession.roomCode,
+                snapshot,
+                patch,
+                {
+                  effectiveTargetHex:
+                    payload.targetHex !== undefined
+                      ? payload.targetHex ?? currentQ?.colorMix?.targetHex ?? null
+                      : snapshot.effectiveTargetHex,
+                  effectiveMinMatchPercent:
+                    payload.minMatchPercent !== undefined
+                      ? payload.minMatchPercent ?? currentQ?.colorMix?.minMatchPercent ?? 75
+                      : snapshot.effectiveMinMatchPercent,
+                }
+              );
+            }}
+            onOverrideTargetNumber={(targetNumber) => {
+              const currentQ = snapshot.quiz.questions[snapshot.currentQuestionIndex];
+              void hostOverrideEvaluationFirestore(
+                hostSession.roomCode,
+                snapshot,
+                { liveTargetNumber: targetNumber },
+                {
+                  effectiveTargetNumber:
+                    targetNumber ?? currentQ?.estimation?.targetNumber ?? null,
+                }
+              );
+            }}
+            onReviveAll={() => {
+              void hostReviveAllFirestore(hostSession.roomCode, snapshot.players);
+            }}
+            onTogglePlayerEliminated={(playerId, eliminated) => {
+              void hostTogglePlayerEliminatedFirestore(
+                hostSession.roomCode,
                 playerId,
                 eliminated,
-              })
-            }
-            onMediaControl={(command) =>
-              send({
-                type: 'host:media_control',
-                roomCode: hostSession.roomCode,
-                hostToken: hostSession.hostToken,
-                command,
-              })
-            }
+                snapshot.currentQuestionIndex
+              );
+            }}
+            onMediaControl={(command) => {
+              void hostUpdateRoomFieldsFirestore(hostSession.roomCode, {
+                mediaPlayback: { command, nonce: Date.now() },
+              });
+            }}
             onEndSession={handleEndHostSession}
           />
         ) : (
           <JoinScreen
             initialRoomCode={initialRoomCode}
             quizzes={quizzes}
-            joinError={joinError || lastError}
-            onJoinRoom={handleJoinRoom}
-            onStartQuizAsHost={handleStartQuizAsHost}
+            joinError={joinError}
+            onJoinRoom={(code, name) => void handleJoinRoom(code, name)}
+            onStartQuizAsHost={(id) => void handleStartQuizAsHost(id)}
             onOpenEditor={() => setView('editor')}
           />
         )}

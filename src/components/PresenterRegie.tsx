@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   CircleDot,
   Copy,
+  Dices,
   ExternalLink,
   Eye,
   Film,
@@ -11,21 +12,30 @@ import {
   Palette,
   Pause,
   Play,
+  QrCode,
   RotateCcw,
   Ruler,
   SkipBack,
   SkipForward,
   SlidersHorizontal,
+  Sparkles,
   Trophy,
   Unlock,
   UserCheck,
   UserX,
   Users,
 } from 'lucide-react';
+import {
+  GITHUB_PAGES_DISPLAY,
+  buildBeamerWindowHref,
+  buildGithubBeamerUrl,
+  buildGithubJoinUrl,
+} from '../shared/links';
 import { countAnswersByColor } from '../shared/quizLogic';
 import { PILLAR_COLOR_META, type PillarColorId, type RoomPhase, type RoomSnapshot } from '../shared/types';
 import { CircleMapStage } from './CircleMapStage';
 import { ColorShapeIcon } from './ColorShapeIcon';
+import { JoinQrCard } from './JoinQrCard';
 
 interface PresenterRegieProps {
   snapshot: RoomSnapshot;
@@ -34,6 +44,8 @@ interface PresenterRegieProps {
   onStartAutoEstimation: () => void;
   onSetPhase: (phase: RoomPhase) => void;
   onSetAnswersLocked: (locked: boolean) => void;
+  onToggleWildcardRound: (active: boolean) => void;
+  onDrawWildcardLottery: (count: number) => void;
   onOverrideCorrect: (colors: PillarColorId[] | null) => void;
   onOverrideColorMix: (payload: { targetHex?: string | null; minMatchPercent?: number | null }) => void;
   onOverrideTargetNumber: (targetNumber: number | null) => void;
@@ -50,6 +62,8 @@ export function PresenterRegie({
   onStartAutoEstimation,
   onSetPhase,
   onSetAnswersLocked,
+  onToggleWildcardRound,
+  onDrawWildcardLottery,
   onOverrideCorrect,
   onOverrideColorMix,
   onOverrideTargetNumber,
@@ -60,6 +74,7 @@ export function PresenterRegie({
 }: PresenterRegieProps) {
   const [copiedLink, setCopiedLink] = useState<'join' | 'beamer' | null>(null);
   const [inspectQuestionIdx, setInspectQuestionIdx] = useState<number | null>(null);
+  const [showQrPanel, setShowQrPanel] = useState(false);
 
   const currentQuestion = snapshot.quiz.questions[snapshot.currentQuestionIndex];
   const qType = currentQuestion?.questionType || 'choice';
@@ -76,8 +91,22 @@ export function PresenterRegie({
         p.estimateValue !== null)
   ).length;
 
-  const beamerUrl = `${window.location.origin}/?mode=beamer&room=${snapshot.roomCode}`;
-  const joinUrl = `${window.location.origin}/?room=${snapshot.roomCode}`;
+  const beamerUrl = buildBeamerWindowHref(
+    snapshot.roomCode,
+    window.location.origin,
+    window.location.pathname,
+    window.location.search
+  );
+  const beamerShareUrl = buildGithubBeamerUrl(
+    snapshot.roomCode,
+    window.location.origin,
+    window.location.search
+  );
+  const joinUrl = buildGithubJoinUrl(
+    snapshot.roomCode,
+    window.location.origin,
+    window.location.search
+  );
 
   const isLiveOverridden = snapshot.liveCorrectColors !== null;
   const effectiveSet = new Set<PillarColorId>(snapshot.effectiveCorrectColors);
@@ -141,7 +170,23 @@ export function PresenterRegie({
                 )}
                 <span>{copiedLink === 'join' ? 'Link gekopieerd' : 'Kopieer meedoen-link'}</span>
               </button>
+              <button
+                type="button"
+                data-testid="btn-toggle-qr"
+                onClick={() => setShowQrPanel((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                  showQrPanel
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{showQrPanel ? 'Verberg QR' : 'QR-code'}</span>
+              </button>
             </div>
+            <p className="text-[11px] font-mono text-slate-500 mt-1">
+              Klaslink: <span className="text-slate-800 font-semibold">{GITHUB_PAGES_DISPLAY}</span>
+            </p>
           </div>
 
           <div className="hidden sm:block h-10 w-px bg-slate-200" aria-hidden="true" />
@@ -171,7 +216,7 @@ export function PresenterRegie({
           </a>
           <button
             type="button"
-            onClick={() => copyToClipboard(beamerUrl, 'beamer')}
+            onClick={() => copyToClipboard(beamerShareUrl, 'beamer')}
             className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 transition-colors whitespace-nowrap"
           >
             <Copy className="w-3.5 h-3.5" aria-hidden="true" />
@@ -186,6 +231,28 @@ export function PresenterRegie({
           </button>
         </div>
       </section>
+
+      {showQrPanel && (
+        <section
+          data-testid="regie-qr-panel"
+          className="bg-white rounded-2xl border border-slate-200 p-5 flex flex-wrap items-center gap-6"
+        >
+          <JoinQrCard url={joinUrl} size={144} label={`Code: ${snapshot.roomCode}`} />
+          <div className="space-y-2 max-w-xl">
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              Scan om direct mee te doen
+            </h2>
+            <p className="text-sm text-slate-600">
+              Leerlingen kunnen deze QR-code scannen met hun telefoon of zelf naar{' '}
+              <span className="font-mono font-semibold text-slate-900">{GITHUB_PAGES_DISPLAY}</span>{' '}
+              gaan en code <strong className="font-mono">{snapshot.roomCode}</strong> invullen.
+            </p>
+            <p className="text-xs font-mono text-slate-500 break-all bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+              {joinUrl}
+            </p>
+          </div>
+        </section>
+      )}
 
       {/* Auto-Estimation Ready Banner */}
       {snapshot.autoEstimationReady && (
@@ -492,6 +559,53 @@ export function PresenterRegie({
                   </button>
                 </div>
               )}
+            </div>
+
+            {/* Optional Wildcard Comeback Controls */}
+            <div
+              data-testid="wildcard-controls"
+              className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                  <span>Wildcard / Terug-in-het-spel (optioneel)</span>
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Actieve spelers blijven veilig; afvallers die deze ronde goed scoren komen terug.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-testid="btn-toggle-wildcard"
+                  onClick={() => onToggleWildcardRound(!snapshot.wildcardActive)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border transition-colors whitespace-nowrap ${
+                    snapshot.wildcardActive
+                      ? 'bg-amber-400 border-amber-500 text-slate-950'
+                      : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                  }`}
+                >
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>
+                    {snapshot.wildcardActive
+                      ? 'Wildcard-ronde actief (zet uit)'
+                      : 'Speel als Wildcard-ronde'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="btn-wildcard-lottery"
+                  disabled={eliminatedPlayers.length === 0}
+                  onClick={() => onDrawWildcardLottery(1)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 transition-colors whitespace-nowrap"
+                >
+                  <Dices className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Loot 1 afvaller terug</span>
+                </button>
+              </div>
             </div>
           </section>
 

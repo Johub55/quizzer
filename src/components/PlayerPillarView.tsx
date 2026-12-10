@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { CheckCircle2, Lock, Palette, RotateCcw, Ruler, Trophy, XCircle } from 'lucide-react';
+import { CheckCircle2, Lock, Palette, RotateCcw, Ruler, Sparkles, Trophy, XCircle } from 'lucide-react';
 import { isColorLight, mixPaintColors, mixRgbColors } from '../shared/colorMix';
 import { PILLAR_COLOR_META, type PillarColorId, type PlayerState, type RoomSnapshot } from '../shared/types';
 import { ColorShapeIcon } from './ColorShapeIcon';
@@ -43,11 +43,12 @@ export function PlayerPillarView({
     }
   }, [question, player.estimateValue]);
 
-  const isEliminated = player.eliminated;
   const isLobby = snapshot.phase === 'LOBBY';
   const isReveal = snapshot.phase === 'REVEAL_RESULT';
   const isPodium = snapshot.phase === 'PODIUM';
   const isMapCircles = snapshot.phase === 'MAP_CIRCLES';
+  const isWildcardOpportunity = player.eliminated && snapshot.wildcardActive && !isLobby && !isPodium;
+  const isEliminated = player.eliminated && !isWildcardOpportunity;
   const canVote =
     !isEliminated &&
     !snapshot.answersLocked &&
@@ -58,7 +59,7 @@ export function PlayerPillarView({
   const emitColorMix = (hex: string) => {
     if (!canVote || !onColorMix) return;
     const now = Date.now();
-    if (now - lastMixSentRef.current > 90) {
+    if (now - lastMixSentRef.current > 260) {
       lastMixSentRef.current = now;
       onColorMix(hex);
     }
@@ -191,6 +192,15 @@ export function PlayerPillarView({
         </header>
 
         <main className="flex-1 flex flex-col items-center justify-center py-4 gap-5 max-w-md w-full mx-auto">
+          {isWildcardOpportunity && (
+            <div
+              data-testid="player-wildcard-banner"
+              className="w-full rounded-xl bg-amber-400 text-slate-950 px-4 py-2.5 text-xs font-bold flex items-center justify-center gap-2 shadow"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Wildcard-kans! Meng goed en kom terug in het spel</span>
+            </div>
+          )}
           <div className={`w-full rounded-2xl border backdrop-blur-md p-5 space-y-4 ${panelClass}`}>
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
@@ -352,6 +362,15 @@ export function PlayerPillarView({
         </header>
 
         <main className="flex-1 flex flex-col items-center justify-center max-w-md w-full mx-auto py-6 text-center gap-5">
+          {isWildcardOpportunity && (
+            <div
+              data-testid="player-wildcard-banner"
+              className="w-full rounded-xl bg-amber-400 text-slate-950 px-4 py-2.5 text-xs font-bold flex items-center justify-center gap-2 shadow"
+            >
+              <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>Wildcard-kans! Schat goed en kom terug in het spel</span>
+            </div>
+          )}
           <Ruler className="w-10 h-10 text-amber-300" aria-hidden="true" />
           <h2 className="font-display text-2xl sm:text-3xl font-bold leading-snug text-balance">
             {question.prompt}
@@ -502,7 +521,17 @@ export function PlayerPillarView({
               )}
 
             <div className="mt-5 flex items-center justify-center gap-2 text-sm font-medium">
-              {isReveal && isCorrectOnReveal ? (
+              {isWildcardOpportunity && !isReveal ? (
+                <>
+                  <Sparkles className="w-5 h-5" aria-hidden="true" />
+                  <span>Wildcard-kans! Goed antwoord brengt je terug in het spel</span>
+                </>
+              ) : isReveal && player.revivedByWildcard && !player.eliminated ? (
+                <>
+                  <Sparkles className="w-5 h-5" aria-hidden="true" />
+                  <span>Terug in het spel via Wildcard!</span>
+                </>
+              ) : isReveal && isCorrectOnReveal ? (
                 <>
                   <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
                   <span>Goed antwoord! Je blijft in het spel.</span>
@@ -601,6 +630,24 @@ export function PlayerPillarView({
           </div>
         ) : (
           <div className="flex flex-col gap-5">
+            {isWildcardOpportunity && (
+              <div
+                data-testid="player-wildcard-banner"
+                className="rounded-xl bg-amber-400 text-slate-950 px-4 py-2.5 text-sm font-bold flex items-center justify-center gap-2 shadow"
+              >
+                <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Wildcard-kans! Kies het goede antwoord om terug te komen</span>
+              </div>
+            )}
+            {player.revivedByWildcard && !player.eliminated && (
+              <div
+                data-testid="player-revived-badge"
+                className="rounded-xl bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 px-4 py-2 text-xs font-bold flex items-center justify-center gap-2"
+              >
+                <Sparkles className="w-4 h-4 text-amber-300 shrink-0" aria-hidden="true" />
+                <span>Terug in het spel via Wildcard!</span>
+              </div>
+            )}
             <div className="text-center">
               <p className="text-xs font-mono text-slate-400 tabular-nums">
                 Vraag {snapshot.currentQuestionIndex + 1} van {snapshot.quiz.questions.length}

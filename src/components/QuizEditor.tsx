@@ -1,11 +1,17 @@
 import { useMemo, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   ArrowDown,
   ArrowUp,
   Check,
+  Cloud,
   Copy,
+  Download,
   Eye,
+  FileUp,
   Film,
+  LogIn,
+  LogOut,
   Monitor,
   Palette,
   Play,
@@ -17,6 +23,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
+import { buildBackendApiUrl, getActiveBackendOrigin } from '../shared/links';
+import {
+  buildQuizFilename,
+  parseImportedQuizJson,
+  serializeQuizForExport,
+} from '../shared/quizExport';
 import { parseMediaUrl } from '../shared/quizLogic';
 import {
   PILLAR_COLORS,
@@ -37,6 +49,9 @@ import { PlayerPillarView } from './PlayerPillarView';
 
 interface QuizEditorProps {
   quizzes: Quiz[];
+  user?: User | null;
+  onSignInGoogle?: () => void;
+  onSignOutGoogle?: () => void;
   onSaveQuiz: (quiz: Quiz) => Promise<Quiz | null>;
   onDeleteQuiz: (id: string) => Promise<void>;
   onStartLiveQuiz: (quizId: string) => void;
@@ -122,6 +137,9 @@ const COLOR_MIX_PRESETS = [
 
 export function QuizEditor({
   quizzes,
+  user,
+  onSignInGoogle,
+  onSignOutGoogle,
   onSaveQuiz,
   onDeleteQuiz,
   onStartLiveQuiz,
@@ -298,12 +316,23 @@ export function QuizEditor({
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const res = await fetch('/api/upload', { method: 'POST', body: formData });
+      const backendOrigin = getActiveBackendOrigin();
+      const res = await fetch(buildBackendApiUrl('/api/upload', backendOrigin), {
+        method: 'POST',
+        body: formData,
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Upload mislukt');
+      const mediaUrl =
+        backendOrigin &&
+        typeof data.url === 'string' &&
+        data.url.startsWith('/') &&
+        backendOrigin !== window.location.origin
+          ? `${backendOrigin}${data.url}`
+          : data.url;
       updateQuestion((q) => ({
         ...q,
-        media: { type: data.mediaType, url: data.url, title: data.title },
+        media: { type: data.mediaType, url: mediaUrl, title: data.title },
       }));
       setFeedback({ kind: 'ok', text: `Bestand "${data.title}" geüpload en gekoppeld.` });
     } catch (err) {
@@ -331,6 +360,42 @@ export function QuizEditor({
       setFeedback({ kind: 'ok', text: 'Quiz opgeslagen en direct klaar om te spelen.' });
     } else {
       setFeedback({ kind: 'err', text: 'Opslaan mislukt. Controleer de velden.' });
+    }
+  };
+
+  const handleExportJson = () => {
+    const json = serializeQuizForExport(draft);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = buildQuizFilename(draft.title || 'quiz');
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setFeedback({ kind: 'ok', text: `Quiz "${draft.title}" gedownload als .json-bestand.` });
+  };
+
+  const handleImportJsonFile = async (file: File) => {
+    setFeedback(null);
+    try {
+      const text = await file.text();
+      const imported = parseImportedQuizJson(text);
+      const saved = (await onSaveQuiz(imported)) || imported;
+      setSelectedQuizId(saved.id);
+      setDraft(structuredClone(saved));
+      setActiveQIndex(0);
+      resetPreviewInteraction();
+      setFeedback({
+        kind: 'ok',
+        text: `Quiz "${saved.title}" geïmporteerd (${saved.questions.length} vragen).`,
+      });
+    } catch (err) {
+      setFeedback({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Importeren van JSON-bestand is mislukt.',
+      });
     }
   };
 
@@ -421,6 +486,8 @@ export function QuizEditor({
       autoEstimationReady: false,
       sessionEstimationThreshold: draft.autoEstimation.fixedThreshold,
       answersLocked: false,
+      wildcardActive: Boolean(currentQuestion.isWildcard),
+      lastWildcardRevivedIds: [],
       liveCorrectColors: null,
       effectiveCorrectColors: currentQuestion.correctColors,
       liveTargetHex: null,
@@ -470,17 +537,74 @@ export function QuizEditor({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left column: Saved quizzes */}
         <aside className="lg:col-span-4 bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-lg font-bold text-slate-900">Jouw Quizzen</h2>
-            <button
-              type="button"
-              onClick={handleCreateNew}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>Nieuwe quiz</span>
-            </button>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <label
+                data-testid="btn-import-quiz"
+                className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg border border-slate-200 text-slate-700 text-xs font-semibold hover:bg-slate-50 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Importeer</span>
+                <input
+                  data-testid="input-import-quiz"
+                  type="file"
+                  accept="application/json,.json"
+                  className="sr-only"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void handleImportJsonFile(file);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <button
+                type="button"
+                onClick={handleCreateNew}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>Nieuwe quiz</span>
+              </button>
+            </div>
           </div>
+
+          {onSignInGoogle && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                  <Cloud className="w-3.5 h-3.5 text-blue-600 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {user ? `Cloud-sync: ${user.email || 'Ingelogd'}` : 'Opslaan in je eigen cloud'}
+                  </span>
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">
+                  {user
+                    ? 'Quizzen worden bewaard op je account'
+                    : 'Optioneel voor meerdere apparaten'}
+                </p>
+              </div>
+              {user ? (
+                <button
+                  type="button"
+                  onClick={onSignOutGoogle}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-100 shrink-0"
+                >
+                  <LogOut className="w-3 h-3" aria-hidden="true" />
+                  <span>Uitloggen</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onSignInGoogle}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-slate-300 text-[11px] font-semibold text-slate-800 hover:bg-slate-100 shrink-0"
+                >
+                  <LogIn className="w-3 h-3" aria-hidden="true" />
+                  <span>Google login</span>
+                </button>
+              )}
+            </div>
+          )}
 
           <ul className="divide-y divide-slate-100">
             {quizzes.map((q) => {
@@ -575,7 +699,16 @@ export function QuizEditor({
               </div>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                data-testid="btn-export-quiz"
+                onClick={handleExportJson}
+                className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50 transition-colors whitespace-nowrap"
+              >
+                <Download className="w-4 h-4" aria-hidden="true" />
+                <span>Exporteer (.json)</span>
+              </button>
               <button
                 type="button"
                 onClick={handleSave}
@@ -1098,6 +1231,23 @@ export function QuizEditor({
                     className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-sm text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                 </div>
+
+                <label className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/60 px-3.5 py-2.5 cursor-pointer">
+                  <input
+                    data-testid="toggle-question-wildcard"
+                    type="checkbox"
+                    checked={Boolean(currentQuestion.isWildcard)}
+                    onChange={(e) =>
+                      updateQuestion((q) => ({ ...q, isWildcard: e.target.checked }))
+                    }
+                    className="mt-0.5 w-4 h-4 rounded border-amber-300 text-amber-600 focus:ring-amber-500"
+                  />
+                  <span className="text-xs text-slate-800">
+                    <strong className="font-semibold">Wildcard-vraag (optioneel):</strong>{' '}
+                    Afgevallen spelers kunnen tijdens deze vraag meedoen om terug in het spel te
+                    komen; huidige overlevers blijven veilig.
+                  </span>
+                </label>
               </div>
 
               {/* Media / Video attachment */}
